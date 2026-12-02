@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "AscensionLevelDamageSummons.h"
 #include "ClassicPlusStats.h"
 #include "Config.h"
 #include "Creature.h"
@@ -247,6 +248,11 @@ bool Player::UpdateStats(Stats stat)
     return true;
 }
 
+float Player::GetExactStatValue(Stats stat) const
+{
+    return GetTotalStatValue(stat, GetAscensionStatFromStatBonus(*this, stat));
+}
+
 void Player::ApplySpellPowerBonus(int32 amount, bool apply)
 {
     apply = _ModifyUInt32(apply, m_baseSpellPower, amount);
@@ -321,6 +327,7 @@ bool Player::UpdateAllStats()
     UpdateShieldBlockValue();
     UpdateSpellDamageAndHealingBonus();
     UpdateManaRegen();
+    UpdateEnergyRegen();
     UpdateExpertise(BASE_ATTACK);
     UpdateExpertise(OFF_ATTACK);
     RecalculateRating(CR_ARMOR_PENETRATION);
@@ -654,7 +661,7 @@ void Player::UpdateAttackPowerAndDamage(bool ranged)
         AuraEffectList const& mAPbyArmor = GetAuraEffectsByType(SPELL_AURA_MOD_ATTACK_POWER_OF_ARMOR);
         for (AuraEffectList::const_iterator iter = mAPbyArmor.begin(); iter != mAPbyArmor.end(); ++iter)
             // always: ((*i)->GetModifier()->m_miscvalue == 1 == SPELL_SCHOOL_MASK_NORMAL)
-            attPowerMod += int32(GetArmor() / (*iter)->GetAmount());
+            attPowerMod += int32(GetArmorWithoutBattlegroundLift() / (*iter)->GetAmount());
     }
 
     float attPowerMultiplier = GetPctModifierValue(unitMod, TOTAL_PCT) - 1.0f;
@@ -832,6 +839,7 @@ void Player::UpdateCritPercentage(WeaponAttackType attType)
     float value = GetBaseModValue(modGroup, FLAT_MOD) + GetBaseModValue(modGroup, PCT_MOD) + GetRatingBonusValue(cr);
     // Modify crit from weapon skill and maximized defense skill of same level victim difference
     value += (int32(GetWeaponSkillValue(attType)) - int32(GetMaxSkillValueForLevel())) * 0.04f;
+    value += GetTotalAuraModifierByMiscMask(SPELL_AURA_ASCENSION_MOD_CRIT_CHANCE, SPELL_SCHOOL_MASK_NORMAL);
 
     if (sConfigMgr->GetOption<bool>("Stats.Limits.Enable", false))
     {
@@ -1126,7 +1134,8 @@ void Player::UpdateEnergyRegen()
 {
     float regenPerSecond = 10.f;   // +10 energy per second
     regenPerSecond *= GetTotalAuraMultiplierByMiscValue(SPELL_AURA_MOD_POWER_REGEN_PERCENT, POWER_ENERGY);
-    regenPerSecond += static_cast<float>(GetTotalAuraModifierByMiscValue(SPELL_AURA_MOD_POWER_REGEN, POWER_ENERGY)) / static_cast<float>((5 * IN_MILLISECONDS));
+    regenPerSecond +=
+        static_cast<float>(GetTotalAuraModifierByMiscValue(SPELL_AURA_MOD_POWER_REGEN, POWER_ENERGY)) / 5.0f;
 
     SetStatFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(POWER_ENERGY), regenPerSecond - 10.f);
     SetStatFloatValue(UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER + AsUnderlyingType(POWER_ENERGY), regenPerSecond - 10.f);
@@ -1381,8 +1390,9 @@ bool Guardian::UpdateAllStats()
 
 void Guardian::UpdateArmor()
 {
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if ((GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
+        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER))) ||
+        GetUInt32Value(UNIT_CREATED_BY_SPELL) == 290444)
         return Creature::UpdateArmor();
     float value = GetFlatModifierValue(UNIT_MOD_ARMOR, BASE_VALUE);
     value *= GetPctModifierValue(UNIT_MOD_ARMOR, BASE_PCT);
@@ -1394,8 +1404,9 @@ void Guardian::UpdateArmor()
 
 void Guardian::UpdateMaxHealth()
 {
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if ((GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
+        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER))) ||
+        GetUInt32Value(UNIT_CREATED_BY_SPELL) == 290444)
         return Creature::UpdateMaxHealth();
     UnitMods unitMod = UNIT_MOD_HEALTH;
     float stamina = std::max<float>(GetStat(STAT_STAMINA) - GetCreateStat(STAT_STAMINA), 0.0f);
@@ -1442,8 +1453,9 @@ void Guardian::UpdateMaxHealth()
 
 void Guardian::UpdateMaxPower(Powers power)
 {
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if ((GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
+        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER))) ||
+        GetUInt32Value(UNIT_CREATED_BY_SPELL) == 290444)
         return Creature::UpdateMaxPower(power);
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + power);
 
@@ -1480,8 +1492,9 @@ void Guardian::UpdateMaxPower(Powers power)
 void Guardian::UpdateAttackPowerAndDamage(bool ranged)
 {
     // Necromancy supplies weighted owner AP. Native guardian Strength must not overwrite that base on aura updates.
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if ((GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
+        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER))) ||
+        GetUInt32Value(UNIT_CREATED_BY_SPELL) == 290444)
         return Creature::UpdateAttackPowerAndDamage(ranged);
     if (ranged)
         return;
@@ -1493,6 +1506,8 @@ void Guardian::UpdateAttackPowerAndDamage(bool ranged)
         val = GetStat(STAT_STRENGTH) - 10.0f;
     else if (IsPetGhoul())                                         // DK's ghoul attack power
         val = 589 /*xinef: base ap!*/ + GetStat(STAT_STRENGTH) + GetStat(STAT_AGILITY);
+    else if (IsAscensionLevelDamageSummon(GetEntry()))
+        val = GetFlatModifierValue(unitMod, BASE_VALUE);
     else
         val = 2 * GetStat(STAT_STRENGTH) - 20.0f;
 
@@ -1503,11 +1518,12 @@ void Guardian::UpdateAttackPowerAndDamage(bool ranged)
     float attPowerMod = GetFlatModifierValue(unitMod, TOTAL_VALUE);
     float attPowerMultiplier = GetPctModifierValue(unitMod, TOTAL_PCT) - 1.0f;
 
-    // Glyph of Felguard: the Felguard's total attack power +20%
+    // Glyph of Felguard: the Felguard's total attack power +20%. The bonus multiplies the total: added to a pet
+    // multiplier below 1 it grew attack power by more than the glyph says (1.44x with the Felguard's own modifier).
     if (GetStockPetEntry(GetEntry()) == NPC_FELGUARD)
         if (Unit* owner = GetOwner())
             if (AuraEffect const* glyph = owner->GetAuraEffectOfRankedSpellOrTwin(SPELL_GLYPH_OF_FELGUARD, EFFECT_0))
-                attPowerMultiplier += glyph->GetAmount() / 100.0f;
+                attPowerMultiplier = (attPowerMultiplier + 1.0f) * (1.0f + glyph->GetAmount() / 100.0f) - 1.0f;
 
     //UNIT_FIELD_(RANGED)_ATTACK_POWER field
     SetInt32Value(UNIT_FIELD_ATTACK_POWER, (int32)base_attPower);
@@ -1522,8 +1538,9 @@ void Guardian::UpdateAttackPowerAndDamage(bool ranged)
 
 void Guardian::UpdateDamagePhysical(WeaponAttackType attType)
 {
-    if (GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
-        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER)))
+    if ((GetOwner() && ((HasAura(805015) && GetOwner()->getClass() == CLASS_NECROMANCER) ||
+        (HasAura(707698) && GetOwner()->getClass() == CLASS_TINKER))) ||
+        GetUInt32Value(UNIT_CREATED_BY_SPELL) == 290444)
         return Creature::UpdateDamagePhysical(attType);
     if (attType > BASE_ATTACK)
         return;

@@ -2,6 +2,7 @@
 
 #include "AscensionGuardianCompletion.h"
 #include "AscensionClientSpellPatches.h"
+#include "AscensionSpecialization.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "CellImpl.h"
@@ -23,7 +24,7 @@ namespace
 Player* GuardianPlayer(Unit* unit)
 {
     Player* player = unit ? unit->ToPlayer() : nullptr;
-    return player && player->getClass() == CLASS_GUARDIAN ? player : nullptr;
+    return player && UsesAscensionClassMechanics(player, CLASS_GUARDIAN) ? player : nullptr;
 }
 
 float ShieldValue(Player const* player)
@@ -83,12 +84,12 @@ public:
         if (caster && info->Id == 800629 && !index)
         {
             Player const* owner = caster->GetCharmerOrOwnerPlayerOrPlayerItself();
-            if (owner && owner->getClass() == CLASS_GUARDIAN && owner->HasAura(802296))
+            if (owner && UsesAscensionClassMechanics(owner, CLASS_GUARDIAN) && owner->HasAura(802296))
                 value -= 15.0f;
             return;
         }
         Player const* player = caster ? caster->ToPlayer() : nullptr;
-        if (!player || player->getClass() != CLASS_GUARDIAN || info->SpellFamilyName != 24)
+        if (!player || !UsesAscensionClassMechanics(player, CLASS_GUARDIAN) || info->SpellFamilyName != 24)
             return;
         uint32 id = info->Id;
         if (!index && AscensionGuardian::Ram(id))
@@ -251,6 +252,9 @@ void AscensionGuardian::ApplyContracts(SpellInfo* info)
     uint32 id = info->Id;
     if (id == 802629)
         info->PowerType = POWER_ENERGY;
+    if (id == 504151 && info->Effects[EFFECT_1].ApplyAuraName == SPELL_AURA_PERIODIC_ENERGIZE &&
+        info->Effects[EFFECT_1].MiscValue == POWER_ENERGY)
+        info->Effects[EFFECT_1].ApplyAuraName = SPELL_AURA_OBS_MOD_POWER;
     if (id == 803738)
         for (auto& effect : info->Effects)
             if (effect.Effect == SPELL_EFFECT_TITAN_GRIP)
@@ -301,6 +305,8 @@ void AscensionGuardian::ApplyContracts(SpellInfo* info)
     }
     if (id == 803721)
         info->Effects[EFFECT_1].BasePoints = 1;
+    if (id == 804723)
+        info->AttributesEx2 |= SPELL_ATTR2_IGNORE_LINE_OF_SIGHT;
     if (id == 704159 || id == 707701)
         info->PreventionType = SPELL_PREVENTION_TYPE_PACIFY;
     if (id == 500266 && info->Effects[EFFECT_0].ApplyAuraName == SPELL_AURA_PERIODIC_TRIGGER_SPELL)
@@ -309,6 +315,8 @@ void AscensionGuardian::ApplyContracts(SpellInfo* info)
         info->Effects[EFFECT_1].Effect = 0;
     if (id == 504145 && !info->ProcFlags)
         info->ProcCharges = 1;
+    if (id == 802873)
+        info->Effects[EFFECT_0].Effect = 0;
     if (id == 802874)
     {
         info->AttributesCu |= SPELL_ATTR0_CU_IGNORE_ARMOR;
@@ -326,6 +334,7 @@ void AscensionGuardian::ApplyContracts(SpellInfo* info)
 
 void AddAscensionGuardianCompletionScripts()
 {
+    Ascension::ClientSpellPatches::Instance().Register(500266);
     Ascension::ClientSpellPatches::Instance().Register(500673);
     new guardian_scaling();
     RegisterSpellScript(aura_ascension_guardian_lifecycle);

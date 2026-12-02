@@ -16,9 +16,10 @@
  */
 
 #include "Player.h"
+#include "KyrianRacials.h"
 #include "CoaCustomRacials.h"
 #include "AscensionSpellCopy.h"
-#include "AscensionIncarnation.h"
+#include "AscensionIncarnationDisplay.h"
 
 #include "AscensionQuestMarkers.h"
 #include "AccountMgr.h"
@@ -28,9 +29,10 @@
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "ArenaSeasonMgr.h"
-#include "AscensionIncarnation.h"
 #include "AscensionBazaarTokenReserve.h"
+#include "AscensionDisplayPatch.h"
 #include "AscensionPooledVitality.h"
+#include "AscensionCosmeticPetTokens.h"
 #include "AscensionVanityOwnership.h"
 #include "Battlefield.h"
 #include "BattlefieldMgr.h"
@@ -2084,7 +2086,8 @@ void Player::Regenerate(Powers power)
     // Mana regen calculated in Player::UpdateManaRegen(), energy regen calculated in Player::UpdateEnergyRegen()
     if (power != POWER_MANA && power != POWER_ENERGY)
     {
-        addvalue *= GetTotalAuraMultiplierByMiscValue(SPELL_AURA_MOD_POWER_REGEN_PERCENT, power);
+        if (addvalue > 0.0f)
+            addvalue *= GetTotalAuraMultiplierByMiscValue(SPELL_AURA_MOD_POWER_REGEN_PERCENT, power);
 
         // Butchery requires combat for this effect
         if (power != POWER_RUNIC_POWER || IsInCombat())
@@ -2972,16 +2975,22 @@ void Player::SendInitialSpells()
     std::size_t countPos = data.wpos();
     data << uint16(spellCount);                             // spell count placeholder
 
+    std::unordered_set<uint32> listedSpells;
     for (PlayerSpellMap::const_iterator itr = m_spells.begin(); itr != m_spells.end(); ++itr)
     {
         if (itr->second->State == PLAYERSPELL_REMOVED)
             continue;
 
         if ((!itr->second->Active && !IsKeptInClientSpellbookWhenSuperseded(itr->first)) ||
-            !itr->second->IsInSpec(GetActiveSpec()))
+            !itr->second->IsInSpec(GetActiveSpec()) || IsTemporarySpellReplacementStandIn(itr->first))
             continue;
 
-        data << uint32(itr->first);
+        // Several ranks of one spell can share a temporary replacement; the client lists each spell once.
+        uint32 const listed = GetTemporarySpellReplacement(itr->first);
+        if (!listedSpells.insert(listed).second)
+            continue;
+
+        data << uint32(listed);
         data << uint16(0);                                  // it's not slot id
 
         ++spellCount;
@@ -3054,6 +3063,7 @@ void Player::SendInitialSpells()
     }
 
     SendDirectMessage(&data);
+    AscensionDisplayPatch::ResendSkillLineAbilityRows(this);
 }
 
 void Player::SendUnlearnSpells()
@@ -3310,6 +3320,7 @@ void Player::SendLearnPacket(uint32 spellId, bool learn, bool keepActionButtons 
         data << uint32(spellId);
         data << uint16(0);
         SendDirectMessage(&data);
+        AscensionDisplayPatch::ResendSkillLineAbilityRows(this, spellId);
     }
     else
     {
@@ -3357,8 +3368,9 @@ bool Player::addSpell(uint32 spellId, uint8 addSpecMask, bool updateActive, bool
                     }
                     else if (IsInWorld())
                     {
+                        // The client holds a rank shown as its temporary replacement only under that replacement.
                         WorldPacket data(SMSG_SUPERCEDED_SPELL, 4 + 4);
-                        data << uint32(nextSpellInfo->Id);
+                        data << uint32(GetClientShownSupersededSpell(nextSpellInfo->Id));
                         data << uint32(spellInfo->Id);
                         SendDirectMessage(&data);
                     }
@@ -3506,7 +3518,7 @@ bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool l
     // pussywizard: update free primary prof points
     if (uint32 freeProfs = GetFreePrimaryProfessionPoints())
     {
-        if (spellInfo->IsPrimaryProfessionFirstRank() && !(getClass() == CLASS_RANGER && spellInfo->IsAbilityOfSkillType(SKILL_SKINNING)))
+        if (SpendsPrimaryProfessionSlot(spellInfo))
             SetFreePrimaryProfessions(freeProfs - 1);
     }
 
@@ -3795,7 +3807,7 @@ void Player::removeSpell(uint32 spell_id, uint8 removeSpecMask, bool onlyTempora
     }
 
     // pussywizard: update free primary prof points
-    if (spellInfo->IsPrimaryProfessionFirstRank() && !(getClass() == CLASS_RANGER && spellInfo->IsAbilityOfSkillType(SKILL_SKINNING)))
+    if (SpendsPrimaryProfessionSlot(spellInfo))
     {
         uint32 freeProfs = GetFreePrimaryProfessionPoints() + 1;
         if (freeProfs <= sWorld->getIntConfig(CONFIG_MAX_PRIMARY_TRADE_SKILL))
@@ -3890,6 +3902,21 @@ void Player::removeSpell(uint32 spell_id, uint8 removeSpecMask, bool onlyTempora
         SendLearnPacket(spell_id, false, onlyTemporary && IsTemporarySpellReplacementStandIn(spell_id));
         if (onlyTemporary)
             sScriptMgr->OnPlayerTemporarySpellRemoveNotice(this, spell_id, true);
+    }
+
+    // A forgotten spell left on the bar stays clickable until the next login drops it there.
+    if (!onlyTemporary && removeSpecMask == SPEC_MASK_ALL && IsInWorld() && !HasSpell(spell_id))
+    {
+        bool barChanged = false;
+        for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
+            if (ActionButton const* action = GetActionButton(button);
+                action && action->GetType() == ACTION_BUTTON_SPELL && action->GetAction() == spell_id)
+            {
+                removeActionButton(button);
+                barChanged = true;
+            }
+        if (barChanged)
+            SendInitialActionButtons();
     }
 }
 
@@ -4369,6 +4396,14 @@ bool Player::HasTalent(uint32 spell, uint8 spec) const
     return copy && HasTalent(copy, spec);
 }
 
+bool Player::HasTalentOrTwin(uint32 spell, uint8 spec) const
+{
+    for (uint32 relative : sSpellMgr->GetSpellAndRelatives(spell))
+        if (HasTalent(relative, spec))
+            return true;
+    return false;
+}
+
 bool Player::HasStoredActiveSpell(uint32 spell) const
 {
     auto const itr = m_spells.find(spell);
@@ -4732,6 +4767,13 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_SETTINGS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
+
+                for (auto id : { CHAR_DEL_BODY_SHAPE, CHAR_DEL_RETAIL_LOOK, CHAR_DEL_FORM_LOOK })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(id);
+                    stmt->SetData(0, lowGuid);
+                    trans->Append(stmt);
+                }
 
                 Corpse::DeleteFromDB(playerGuid, trans);
 
@@ -6491,7 +6533,7 @@ void Player::RewardReputation(Unit* victim)
 
     if (Rep->RepFaction1 && (!Rep->TeamDependent || teamId == TEAM_ALLIANCE))
     {
-        float donerep1 = CalculateReputationGain(REPUTATION_SOURCE_KILL, victim->getLevelForTarget(this), static_cast<float>(Rep->RepValue1), ChampioningFaction ? ChampioningFaction : Rep->RepFaction1);
+        float donerep1 = CalculateReputationGain(REPUTATION_SOURCE_KILL, victim->getRewardLevelForTarget(this), static_cast<float>(Rep->RepValue1), ChampioningFaction ? ChampioningFaction : Rep->RepFaction1);
         sScriptMgr->OnPlayerGiveReputation(this, Rep->RepFaction1, donerep1, REPUTATION_SOURCE_KILL);
 
         FactionEntry const* factionEntry1 = sFactionStore.LookupEntry(ChampioningFaction ? ChampioningFaction : Rep->RepFaction1);
@@ -6503,7 +6545,7 @@ void Player::RewardReputation(Unit* victim)
 
     if (Rep->RepFaction2 && (!Rep->TeamDependent || teamId == TEAM_HORDE))
     {
-        float donerep2 = CalculateReputationGain(REPUTATION_SOURCE_KILL, victim->getLevelForTarget(this), static_cast<float>(Rep->RepValue2), ChampioningFaction ? ChampioningFaction : Rep->RepFaction2);
+        float donerep2 = CalculateReputationGain(REPUTATION_SOURCE_KILL, victim->getRewardLevelForTarget(this), static_cast<float>(Rep->RepValue2), ChampioningFaction ? ChampioningFaction : Rep->RepFaction2);
         sScriptMgr->OnPlayerGiveReputation(this, Rep->RepFaction2, donerep2, REPUTATION_SOURCE_KILL);
 
         FactionEntry const* factionEntry2 = sFactionStore.LookupEntry(ChampioningFaction ? ChampioningFaction : Rep->RepFaction2);
@@ -7195,6 +7237,7 @@ void Player::_ApplyItemBonuses(ItemTemplate const* proto, uint8 slot, bool apply
                 HandleStatFlatModifier(UNIT_MOD_MANA, BASE_VALUE, float(val), apply);
                 break;
             case ITEM_MOD_HEALTH:                           // modify HP
+                m_ascensionGearHealth += apply ? val : -val;
                 HandleStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(val), apply);
                 break;
             case ITEM_MOD_AGILITY:                          // modify agility
@@ -7214,6 +7257,7 @@ void Player::_ApplyItemBonuses(ItemTemplate const* proto, uint8 slot, bool apply
                 UpdateStatBuffMod(STAT_SPIRIT);
                 break;
             case ITEM_MOD_STAMINA:                          //modify stamina
+                m_ascensionGearHealth += apply ? val * 10 : -val * 10;
                 HandleStatFlatModifier(UNIT_MOD_STAT_STAMINA, BASE_VALUE, float(val), apply);
                 UpdateStatBuffMod(STAT_STAMINA);
                 break;
@@ -7384,12 +7428,17 @@ void Player::_ApplyItemBonuses(ItemTemplate const* proto, uint8 slot, bool apply
         // including heirloom scaling and durability-driven removal/reapplication.
         if (modType == BASE_VALUE && proto->SubClass < MAX_ITEM_SUBCLASS_ARMOR)
             m_itemArmorBySubclass[proto->SubClass] += apply ? float(armor) : -float(armor);
+        else
+            m_ascensionGearBonusArmor += apply ? int32(armor) : -int32(armor);
         HandleStatFlatModifier(UNIT_MOD_ARMOR, modType, float(armor), apply);
     }
 
     // Add armor bonus from ArmorDamageModifier if > 0
     if (proto->ArmorDamageModifier > 0 && sScriptMgr->OnPlayerCanArmorDamageModifier(this))
+    {
+        m_ascensionGearBonusArmor += apply ? int32(armorDamageModifierBonus) : -int32(armorDamageModifierBonus);
         HandleStatFlatModifier(UNIT_MOD_ARMOR, TOTAL_VALUE, float(armorDamageModifierBonus), apply);
+    }
 
     if (proto->Block)
         HandleBaseModFlatValue(SHIELD_BLOCK_VALUE, float(proto->Block), apply);
@@ -7554,6 +7603,28 @@ void Player::CastAllObtainSpells()
 
 void Player::ApplyItemObtainSpells(Item* item, bool apply)
 {
+    auto carriedElsewhere = [this, item](int32 spellId)
+    {
+        auto grants = [item, spellId](Item const* other)
+        {
+            if (!other || other == item)
+                return false;
+            for (auto const& spell : other->GetTemplate()->Spells)
+                if (spell.SpellTrigger == ITEM_SPELLTRIGGER_ON_NO_DELAY_USE && spell.SpellId == spellId)
+                    return true;
+            return false;
+        };
+        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            if (grants(GetItemByPos(INVENTORY_SLOT_BAG_0, slot)))
+                return true;
+        for (uint8 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)
+            if (Bag* bag = GetBagByPos(i))
+                for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+                    if (grants(bag->GetItemByPos(slot)))
+                        return true;
+        return false;
+    };
+
     ItemTemplate const* itemTemplate = item->GetTemplate();
     for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
     {
@@ -7569,7 +7640,7 @@ void Player::ApplyItemObtainSpells(Item* item, bool apply)
             if (!HasAura(spellId))
                 CastSpell(this, spellId, true, item);
         }
-        else
+        else if (!carriedElsewhere(spellId))
             RemoveAurasDueToSpell(spellId);
     }
 }
@@ -7848,7 +7919,9 @@ void Player::CastItemCombatSpell(Unit* target, WeaponAttackType attType, uint32 
                 uint32 WeaponSpeed = GetAttackTime(attType);
                 chance = GetPPMProcChance(WeaponSpeed, spellData.SpellPPMRate, spellInfo);
             }
-            else if (chance > 100.0f)
+            // CoA: a chance on hit without a PPM rate never procs on every hit; Ascension's custom
+            // weapons (Worldforged, Bloodforged copies) store 100 there, stock uses 101
+            else if (chance >= 100.0f)
             {
                 chance = GetWeaponProcChance();
             }
@@ -8832,7 +8905,19 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type)
                 // here also keeps the automatic retry silent, where Player::StoreLootItem would
                 // send an inventory error to the client on every companion tick.
                 ItemPosCountVec dest;
-                if (CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, itemCount) != EQUIP_ERR_OK)
+                uint32 noSpaceForCount = 0;
+                InventoryResult storable = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, itemCount, &noSpaceForCount);
+                // StoreLootItem takes the part of a quest stack that the carry limit still allows.
+                if (storable == EQUIP_ERR_CANT_CARRY_MORE_OF_THIS && noSpaceForCount < itemCount)
+                {
+                    LootItem* lootItem = loot->LootItemInSlot(slot, this);
+                    if (lootItem && lootItem->needs_quest)
+                    {
+                        dest.clear();
+                        storable = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, itemCount - noSpaceForCount);
+                    }
+                }
+                if (storable != EQUIP_ERR_OK)
                     continue;
                 sScriptMgr->OnPlayerAfterCreatureLoot(this);
                 InventoryResult result;
@@ -9844,9 +9929,14 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
 
         if (pet->isControlled())
         {
-            WorldPacket data(SMSG_PET_SPELLS, 8);
-            data << uint64(0);
-            SendDirectMessage(&data);
+            // Conquest of Azeroth: the possess bar (e.g. a Tinker's Destructo-Bot) is also sent as
+            // SMSG_PET_SPELLS, so clearing the pet bar while possessing would take it away.
+            if (!isPossessing())
+            {
+                WorldPacket data(SMSG_PET_SPELLS, 8);
+                data << uint64(0);
+                SendDirectMessage(&data);
+            }
 
             if (GetGroup())
                 SetGroupUpdateFlag(GROUP_UPDATE_PET);
@@ -10064,6 +10154,7 @@ void Player::Say(std::string_view text, Language language, WorldObject const* /*
     // Special handling for messages, do not use visibility map for stealthed units
     Acore::MessageDistDeliverer notifier(this, &data, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_SAY), Acore::TeamFilter::All, nullptr, true);
     Cell::VisitObjects(this, notifier, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_SAY));
+    sScriptMgr->OnPlayerAfterChat(this, CHAT_MSG_SAY, language, _text);
 }
 
 void Player::Say(uint32 textId, WorldObject const* target /*= nullptr*/)
@@ -10092,6 +10183,7 @@ void Player::Yell(std::string_view text, Language language, WorldObject const* /
     // Special handling for messages, do not use visibility map for stealthed units
     Acore::MessageDistDeliverer notifier(this, &data, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL), Acore::TeamFilter::All, nullptr, true);
     Cell::VisitObjects(this, notifier, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_YELL));
+    sScriptMgr->OnPlayerAfterChat(this, CHAT_MSG_YELL, language, _text);
 }
 
 void Player::Yell(uint32 textId, WorldObject const* target /*= nullptr*/)
@@ -10139,6 +10231,7 @@ void Player::TextEmote(std::string_view text, WorldObject const* /*= nullptr*/, 
             Cell::VisitObjects(this, notifier, sWorld->getFloatConfig(CONFIG_LISTEN_RANGE_TEXTEMOTE));
         }
     }
+    sScriptMgr->OnPlayerAfterChat(this, CHAT_MSG_EMOTE, LANG_UNIVERSAL, _text);
 }
 
 void Player::TextEmote(uint32 textId, WorldObject const* target /*= nullptr*/, bool /*isBossEmote = false*/)
@@ -10167,6 +10260,7 @@ void Player::Whisper(std::string_view text, Language language, Player* target, b
     {
         ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, language, this, this, _text);
         target->SendDirectMessage(&data);
+        sScriptMgr->OnPlayerAfterChat(this, CHAT_MSG_WHISPER, language, _text, target);
     }
 
     // rest stuff shouldn't happen in case of addon message
@@ -10573,8 +10667,9 @@ void Player::ApplySpellMod(uint32 spellId, SpellModOp op, T& basevalue, Spell* s
                 AuraAlsoModifiesCastingTime(mod->ownerAura))
                 return;
 
-            // xinef: those two mods should be multiplicative (Glyph of Renew)
-            if (mod->op == SPELLMOD_DAMAGE || mod->op == SPELLMOD_DOT)
+            // xinef: those two mods should be multiplicative (Glyph of Renew); Ascension's damage-by-victim mods too
+            if (mod->op == SPELLMOD_DAMAGE || mod->op == SPELLMOD_DOT ||
+                mod->op == SPELLMOD_DAMAGE_VS_PLAYERS || mod->op == SPELLMOD_DAMAGE_VS_CREATURES)
                 totalmul *= CalculatePct(1.0f, 100.0f + mod->value);
             else
                 totalmul += CalculatePct(1.0f, mod->value);
@@ -10590,7 +10685,8 @@ void Player::ApplySpellMod(uint32 spellId, SpellModOp op, T& basevalue, Spell* s
     // The module snapshots readiness before prepare calculates cost/cast time.
     // Keep the modifiers on that cast, including delayed summon effects, without
     // installing permanent empowered auras on the player.
-    if (spell && spell->GetCaster() == this && !spell->IsTriggered() && getClass() == CLASS_SON_OF_ARUGAL &&
+    if (spell && spell->GetCaster() == this && !spell->IsTriggered() &&
+        IsClass(CLASS_SON_OF_ARUGAL, CLASS_CONTEXT_ABILITY) &&
         spellInfo->SpellFamilyName == 26 && spell->GetSpellInfo()->Id == spellId && !temporaryPet)
     {
         using namespace AscensionBloodmage;
@@ -10617,13 +10713,25 @@ void Player::ApplySpellMod(uint32 spellId, SpellModOp op, T& basevalue, Spell* s
         }
     }
 
+    if (spell && op == SPELLMOD_DAMAGE && spell->GetSpellInfo()->Id == spellId && !temporaryPet)
+        if (uint64 const nightmare = spell->GetScriptValue(AscensionBloodmage::NightmareTalent))
+            totalmul *= CalculatePct(1.0f, 100.0f + float(nightmare));
+
+    int32 reachFlat = 0;
     for (auto mod : m_spellMods[op])
     {
         if (!IsAffectedBySpellmod(spellInfo, mod, spell))
             continue;
 
+        if (op == SPELLMOD_RANGE && AscensionReach::IsReachModifier(mod))
+        {
+            reachFlat = std::max(reachFlat, mod->value);
+            continue;
+        }
+
         calculateSpellMod(mod);
     }
+    totalflat += reachFlat;
 
     if (op == SPELLMOD_CASTING_TIME || op == SPELLMOD_DURATION)
         basevalue = (basevalue + totalflat) > 0 ? (basevalue + totalflat) * totalmul : 0;
@@ -10635,6 +10743,24 @@ template AC_GAME_API void Player::ApplySpellMod(uint32 spellId, SpellModOp op, i
 template AC_GAME_API void Player::ApplySpellMod(uint32 spellId, SpellModOp op, uint32& basevalue, Spell* spell, bool temporaryPet);
 template AC_GAME_API void Player::ApplySpellMod(uint32 spellId, SpellModOp op, float& basevalue, Spell* spell, bool temporaryPet);
 
+SpellSchoolMask Player::GetAscensionSchoolOverride(SpellInfo const* spellInfo, Spell* spell)
+{
+    for (SpellModifier* mod : m_spellMods[SPELLMOD_SCHOOL_OVERRIDE])
+    {
+        if (!IsAffectedBySpellmod(spellInfo, mod, spell))
+            continue;
+
+        if (SpellInfo const* carrier = sSpellMgr->GetSpellInfo(mod->spellId))
+        {
+            // recorded on the cast, so a charged carrier spends its charge on it
+            ApplyModToSpell(mod, spell);
+            return carrier->GetSchoolMask();
+        }
+    }
+
+    return SPELL_SCHOOL_MASK_NONE;
+}
+
 bool Player::UsesAscensionSpellModifierLayout() const
 {
     return GetSession() && GetSession()->IsAscensionCompatEnabled();
@@ -10642,7 +10768,7 @@ bool Player::UsesAscensionSpellModifierLayout() const
 
 uint32 Player::GetClientSpellModCount() const
 {
-    return UsesAscensionSpellModifierLayout() ? MAX_SPELLMOD : MAX_CLIENT_SPELLMOD;
+    return UsesAscensionSpellModifierLayout() ? MAX_ASCENSION_CLIENT_SPELLMOD : MAX_CLIENT_SPELLMOD;
 }
 
 void Player::SendSpellModifier(uint16 opcode, uint8 eff, uint8 op, int32 value, uint32 spellFamily) const
@@ -11574,6 +11700,13 @@ bool Player::BuyItemFromVendorSlot(ObjectGuid vendorguid, uint32 vendorslot, uin
         return false;
     }
 
+    // Cosmetic pet tokens only sell on realm types whose classes can use them
+    if (!IsGameMaster() && !AscensionCosmeticPetTokens::AvailableOnRealm(item))
+    {
+        SendBuyError(BUY_ERR_CANT_FIND_ITEM, creature, item, 0);
+        return false;
+    }
+
     VendorItemData const* vItems = GetSession()->GetCurrentVendor() ? sObjectMgr->GetNpcVendorItemList(GetSession()->GetCurrentVendor()) : creature->GetVendorItems();
     if (!vItems || vItems->Empty())
     {
@@ -11930,7 +12063,26 @@ void Player::ModifySpellCooldown(uint32 spellId, int32 cooldown)
     if (itr == m_spellCooldowns.end())
         return;
 
+    uint32 const now = GameTime::GetGameTimeMS().count();
+    if (cooldown < 0)
+    {
+        uint64 const reduction = uint64(-int64(cooldown));
+        if (itr->second.end <= now || uint64(itr->second.end - now) <= reduction)
+        {
+            RemoveSpellCooldown(spellId, true);
+            return;
+        }
+    }
+
     itr->second.end += cooldown;
+
+    if (cooldown > 0)
+    {
+        WorldPacket data;
+        BuildCooldownPacket(data, SPELL_COOLDOWN_FLAG_NONE, spellId, itr->second.end > now ? itr->second.end - now : 0);
+        SendDirectMessage(&data);
+        return;
+    }
 
     WorldPacket data(SMSG_MODIFY_COOLDOWN, 4 + 8 + 4);
     data << uint32(spellId);            // Spell ID
@@ -12074,7 +12226,7 @@ void Player::CorrectMetaGemEnchants(uint8 exceptslot, bool apply)
                 {
                     // ignore item gem conditions
                     //if state changed, (dis)apply enchant
-                    ApplyEnchantment(pItem, EnchantmentSlot(enchant_slot), !wasactive, true, true);
+                    ApplyEnchantmentInternal(pItem, EnchantmentSlot(enchant_slot), !wasactive, true, true, false);
                 }
             }
         }
@@ -12341,6 +12493,12 @@ void Player::InitPrimaryProfessions()
     SetFreePrimaryProfessions(sWorld->getIntConfig(CONFIG_MAX_PRIMARY_TRADE_SKILL));
 }
 
+bool Player::SpendsPrimaryProfessionSlot(SpellInfo const* spellInfo) const
+{
+    return spellInfo->IsPrimaryProfessionFirstRank()
+        && !(getClass() == CLASS_RANGER && spellInfo->IsAbilityOfSkillType(SKILL_SKINNING));
+}
+
 bool Player::ModifyMoney(int32 amount, bool sendError /*= true*/)
 {
     if (!amount)
@@ -12446,7 +12604,6 @@ void Player::SendInitialPacketsBeforeAddToMap()
     SendUnlearnSpells();
 
     SendInitialActionButtons();
-    m_reputationMgr->ApplyStartingZoneReputation();
     m_reputationMgr->SendInitialReputations();
     m_achievementMgr->SendAllAchievementData();
 
@@ -12470,8 +12627,129 @@ void Player::SendInitialPacketsBeforeAddToMap()
     sScriptMgr->OnPlayerSendInitialPacketsBeforeAddToMap(this, data);
 }
 
+void Player::LoadBodyShape(PreparedQueryResult result)
+{
+    _bodyShape = {};
+    if (!result)
+        return;
+
+    auto const payload = (*result)[0].Get<Binary, CharacterBodyShape::PayloadSize>();
+    CharacterBodyShape::Values values{};
+    if (CharacterBodyShape::ReadPayload(payload.data(), payload.size(), values))
+        _bodyShape = values;
+}
+
+void Player::SendBodyShapeTo(Player* receiver) const
+{
+    if (!receiver || !receiver->GetSession())
+        return;
+
+    // Always sent, defaults included, so a client that cached an older value for this guid replaces it.
+    uint8 payload[CharacterBodyShape::PayloadSize];
+    CharacterBodyShape::WritePayload(payload, _bodyShape);
+
+    WorldPacket data(SMSG_ESTERIA_BODY_SHAPE, 8 + CharacterBodyShape::PayloadSize);
+    data << GetGUID().GetRawValue();
+    data.append(payload, sizeof(payload));
+    receiver->GetSession()->SendPacket(&data);
+}
+
+void Player::LoadRetailLook(PreparedQueryResult result)
+{
+    _hasRetailLook = false;
+    _retailLook = {};
+    if (!result)
+        return;
+
+    auto const payload = (*result)[0].Get<Binary, CharacterRetailLook::PayloadSize>();
+    CharacterRetailLook::Look look;
+    if (CharacterRetailLook::ReadPayload(payload.data(), payload.size(), look))
+    {
+        _retailLook = payload;
+        _hasRetailLook = true;
+    }
+}
+
+void Player::SendRetailLookTo(Player* receiver) const
+{
+    // Players without a saved look have nothing to send: the client falls back to the five stock bytes.
+    if (!_hasRetailLook || !receiver || !receiver->GetSession())
+        return;
+
+    WorldPacket data(SMSG_ESTERIA_RETAIL_LOOK, 8 + CharacterRetailLook::PayloadSize);
+    data << GetGUID().GetRawValue();
+    data.append(_retailLook.data(), _retailLook.size());
+    receiver->GetSession()->SendPacket(&data);
+    LOG_INFO("coa", "Retail look of {} (form {}) sent to {}", GetName(), GetActiveRetailForm(), receiver->GetName());
+}
+
+void Player::LoadFormLook(PreparedQueryResult result)
+{
+    _hasParkedLook = false;
+    _parkedLook = {};
+    if (!result)
+        return;
+
+    auto const payload = (*result)[0].Get<Binary, CharacterRetailLook::PayloadSize>();
+    CharacterRetailLook::Look look;
+    if (CharacterRetailLook::ReadPayload(payload.data(), payload.size(), look))
+    {
+        _parkedLook = payload;
+        _hasParkedLook = true;
+    }
+}
+
+uint8 Player::GetActiveRetailForm() const
+{
+    CharacterRetailLook::Look look;
+    return _hasRetailLook && CharacterRetailLook::ReadPayload(_retailLook.data(), _retailLook.size(), look) ? look.form : 0;
+}
+
+bool Player::ToggleRetailForm()
+{
+    if (!_hasRetailLook || !_hasParkedLook)
+        return false;
+
+    CharacterRetailLook::Look active, parked;
+    if (!CharacterRetailLook::ReadPayload(_retailLook.data(), _retailLook.size(), active)
+        || !CharacterRetailLook::ReadPayload(_parkedLook.data(), _parkedLook.size(), parked))
+        return false;
+
+    uint8 const first = CharacterRetailLook::FirstFormForRace(getRace());
+    uint8 const second = static_cast<uint8>(first + 1);
+    bool const formsMatch = (active.form == first && parked.form == second)
+        || (active.form == second && parked.form == first);
+    if (!first || !formsMatch || active.race != getRace() || parked.race != getRace()
+        || active.sex != getGender() || parked.sex != getGender())
+        return false;
+
+    std::swap(_retailLook, _parkedLook);
+
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_RETAIL_LOOK);
+    stmt->SetData(0, GetGUID().GetCounter());
+    stmt->SetData(1, std::vector<uint8>(_retailLook.begin(), _retailLook.end()));
+    trans->Append(stmt);
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_FORM_LOOK);
+    stmt->SetData(0, GetGUID().GetCounter());
+    stmt->SetData(1, std::vector<uint8>(_parkedLook.begin(), _parkedLook.end()));
+    trans->Append(stmt);
+    CharacterDatabase.CommitTransaction(trans);
+
+    // To this player and everyone who has them in view; players who come into view later get the active look from
+    // SendRetailLookTo like any other.
+    WorldPacket data(SMSG_ESTERIA_RETAIL_LOOK, 8 + CharacterRetailLook::PayloadSize);
+    data << GetGUID().GetRawValue();
+    data.append(_retailLook.data(), _retailLook.size());
+    SendMessageToSet(&data, true);
+    LOG_INFO("coa", "Retail look of {} switched to form {} and sent to the set", GetName(), GetActiveRetailForm());
+    return true;
+}
+
 void Player::SendInitialPacketsAfterAddToMap()
 {
+    SendBodyShapeTo(this);
+    SendRetailLookTo(this);
     UpdateVisibilityForPlayer(true);
 
     GetSession()->ResetTimeSync();
@@ -12998,28 +13276,37 @@ void Player::GetAurasForTarget(Unit* target, bool force /*= false*/)
 
 void Player::SetDailyQuestStatus(uint32 quest_id)
 {
-    if (Quest const* qQuest = sObjectMgr->GetQuestTemplate(quest_id))
+    Quest const* quest = sObjectMgr->GetQuestTemplate(quest_id);
+    if (!quest)
+        return;
+
+    if (quest->IsDFQuest())
+        m_DFQuests.insert(quest_id);
+    else
     {
-        if (!qQuest->IsDFQuest())
+        uint32 emptySlot = PLAYER_MAX_DAILY_QUESTS;
+        uint32 slot = 0;
+        for (; slot < PLAYER_MAX_DAILY_QUESTS; ++slot)
         {
-            for (uint32 quest_daily_idx = 0; quest_daily_idx < PLAYER_MAX_DAILY_QUESTS; ++quest_daily_idx)
-            {
-                if (!GetUInt32Value(PLAYER_FIELD_DAILY_QUESTS_1 + quest_daily_idx))
-                {
-                    SetUInt32Value(PLAYER_FIELD_DAILY_QUESTS_1 + quest_daily_idx, quest_id);
-                    m_lastDailyQuestTime = GameTime::GetGameTime().count();              // last daily quest time
-                    m_DailyQuestChanged = true;
-                    break;
-                }
-            }
+            uint32 id = GetUInt32Value(PLAYER_FIELD_DAILY_QUESTS_1 + slot);
+            if (id == quest_id)
+                break;
+
+            if (!id && emptySlot == PLAYER_MAX_DAILY_QUESTS)
+                emptySlot = slot;
         }
-        else
+
+        if (slot == PLAYER_MAX_DAILY_QUESTS)
         {
-            m_DFQuests.insert(quest_id);
-            m_lastDailyQuestTime = GameTime::GetGameTime().count();
-            m_DailyQuestChanged = true;
+            if (emptySlot == PLAYER_MAX_DAILY_QUESTS)
+                return;
+
+            SetUInt32Value(PLAYER_FIELD_DAILY_QUESTS_1 + emptySlot, quest_id);
         }
     }
+
+    m_lastDailyQuestTime = GameTime::GetGameTime().count();              // last daily quest time
+    m_DailyQuestChanged = true;
 }
 
 bool Player::IsDailyQuestDone(uint32 quest_id)
@@ -13280,6 +13567,23 @@ float Player::GetReputationPriceDiscount(FactionTemplateEntry const* factionTemp
     return discount;
 }
 
+bool Player::IsAnyClassOfMask(uint32 classMask, ClassContext context) const
+{
+    for (uint8 classId = CLASS_WARRIOR; classId < MAX_CLASSES; ++classId)
+        if ((classMask & (1u << (classId - 1))) && IsClass(Classes(classId), context))
+            return true;
+    return false;
+}
+
+bool Player::LendsSkillLine(uint32 skillLine) const
+{
+    for (uint8 classId = CLASS_WARRIOR; classId < MAX_CLASSES; ++classId)
+        if (classId != getClass() && IsClass(Classes(classId), CLASS_CONTEXT_ABILITY) &&
+            GetSkillRaceClassInfo(skillLine, getRace(), classId))
+            return true;
+    return false;
+}
+
 bool Player::IsSpellFitByClassAndRace(uint32 spell_id) const
 {
     uint32 racemask  = getRaceMask();
@@ -13296,11 +13600,13 @@ bool Player::IsSpellFitByClassAndRace(uint32 spell_id) const
             continue;
 
         // skip wrong class skills
-        if (_spell_idx->second->ClassMask && (_spell_idx->second->ClassMask & classmask) == 0)
+        if (_spell_idx->second->ClassMask && (_spell_idx->second->ClassMask & classmask) == 0 &&
+            !IsAnyClassOfMask(_spell_idx->second->ClassMask, CLASS_CONTEXT_ABILITY))
             continue;
 
-        // skip wrong class and race skill saved in SkillRaceClassInfo.dbc
-        if (!GetSkillRaceClassInfo(_spell_idx->second->SkillLine, getRace(), getClass()))
+        // skip wrong class and race skill saved in SkillRaceClassInfo.dbc; a module may lend another class's skills
+        if (!GetSkillRaceClassInfo(_spell_idx->second->SkillLine, getRace(), getClass()) &&
+            !LendsSkillLine(_spell_idx->second->SkillLine))
             continue;
 
         return true;
@@ -13473,7 +13779,8 @@ bool Player::HasItemFitToSpellRequirements(SpellInfo const* spellInfo, Item cons
                     bool hasWeaponInSlot = false;
                     for (uint8 i = EQUIPMENT_SLOT_MAINHAND; i < EQUIPMENT_SLOT_TABARD; ++i)
                         if (Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-                            if (item != ignoreItem && item->IsFitToSpellRequirements(spellInfo))
+                            if (item != ignoreItem && (!ignoreItem || CanUseAttackType(GetAttackBySlot(i))) &&
+                                item->IsFitToSpellRequirements(spellInfo))
                             {
                                 hasWeaponInSlot = true;
                                 break;
@@ -13626,9 +13933,13 @@ uint32 Player::GetResurrectionSpellId()
 
     // Reincarnation (passive spell)  // prio: 1                  // Glyph of Renewed Life
     std::vector<uint32> const reincarnation = sSpellMgr->GetSpellAndRelatives(20608);
-    bool const knowsReincarnation = std::any_of(reincarnation.begin(), reincarnation.end(), [this](uint32 spellId) { return HasSpell(spellId); });
-    if (prio < 1 && knowsReincarnation && !HasSpellCooldown(21169) && (HasAura(58059) || HasItemCount(17030)))
-        spell_id = 21169;
+    auto const known = std::find_if(reincarnation.begin(), reincarnation.end(), [this](uint32 spellId) { return HasSpell(spellId); });
+    if (known != reincarnation.end())
+    {
+        uint32 const resurrect = sSpellMgr->GetSpellTwinFor(21169, *known);
+        if (prio < 1 && !HasSpellCooldown(resurrect) && (HasAura(58059) || HasItemCount(17030)))
+            spell_id = resurrect;
+    }
 
     return spell_id;
 }
@@ -13639,7 +13950,7 @@ bool Player::isHonorOrXPTarget(Unit* victim) const
     // The level this character is fighting, not the object's own: a scaled creature is above their
     // gray level, so the abilities and scripts that ask "only to targets that grant experience or
     // honor" have to see the version they are actually killing.
-    uint8 v_level = victim->getLevelForTarget(this);
+    uint8 v_level = victim->getRewardLevelForTarget(this);
     uint8 k_grey  = Acore::XP::GetGrayLevel(GetLevel());
 
     // Victim level less gray level
@@ -14171,6 +14482,11 @@ void Player::SetTemporarySpellReplacement(uint32 original, uint32 replacement, b
         {
             return entry.first != original && entry.second == replacement && HasActiveSpell(entry.first);
         });
+    bool const previousShared = previous != original && std::any_of(m_temporarySpellReplacements.begin(),
+        m_temporarySpellReplacements.end(), [this, original, previous](auto const& entry)
+        {
+            return entry.first != original && entry.second == previous && HasActiveSpell(entry.first);
+        });
     if (!replacement)
     {
         m_temporarySpellReplacements.erase(original);
@@ -14197,11 +14513,36 @@ void Player::SetTemporarySpellReplacement(uint32 original, uint32 replacement, b
             sScriptMgr->OnPlayerTemporarySpellRemoveNotice(this, replacement, true);
         }
         sScriptMgr->OnPlayerTemporarySpellReplacementNotice(this, previous, replacement, false);
-        WorldPacket packet(SMSG_SUPERCEDED_SPELL, 8);
-        packet << previous << replacement;
-        GetSession()->SendPacket(&packet);
+        // Another rank still shows the previous spell, so its row stays and this rank gets a row of its own.
+        if (previousShared)
+        {
+            sScriptMgr->OnPlayerTemporarySpellRemoveNotice(this, replacement, false);
+            SendLearnPacket(replacement, true);
+            sScriptMgr->OnPlayerTemporarySpellRemoveNotice(this, replacement, true);
+        }
+        else
+        {
+            WorldPacket packet(SMSG_SUPERCEDED_SPELL, 8);
+            packet << previous << replacement;
+            GetSession()->SendPacket(&packet);
+        }
         sScriptMgr->OnPlayerTemporarySpellReplacementNotice(this, previous, replacement, true);
     }
+}
+
+uint32 Player::GetClientShownSupersededSpell(uint32 superseded) const
+{
+    auto itr = m_temporarySpellReplacements.find(superseded);
+    if (itr == m_temporarySpellReplacements.end() || !HasActiveSpell(itr->second))
+        return superseded;
+
+    uint32 const replacement = itr->second;
+    bool const shownByAnother = std::any_of(m_temporarySpellReplacements.begin(), m_temporarySpellReplacements.end(),
+        [this, superseded, replacement](auto const& entry)
+        {
+            return entry.first != superseded && entry.second == replacement && HasActiveSpell(entry.first);
+        });
+    return shownByAnother ? superseded : replacement;
 }
 
 uint32 Player::GetTemporarySpellReplacement(uint32 original) const
@@ -14833,6 +15174,8 @@ void Player::_LoadSkills(PreparedQueryResult result)
 
             SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfo(skill, getRace(), getClass());
             if (!rcEntry)
+                sScriptMgr->OnPlayerLoadForeignSkill(this, skill, rcEntry);
+            if (!rcEntry)
             {
                 LOG_ERROR("entities.player", "Player {} (GUID: {}), has skill ({}) that is invalid for the race/class combination (Race: {}, Class: {}). Will be deleted.",
                     GetName(), GetGUID().GetCounter(), skill, getRace(), getClass());
@@ -15038,6 +15381,9 @@ void Player::HandleFall(MovementInfo const& movementInfo)
 
                 if (HasAura(SPELL_DIVINE_PROTECTION))
                     damage /= 2;
+
+                if (getRace(true) == KyrianRacials::Race && HasAura(KyrianRacials::AscendedWings))
+                    damage = CalculatePct(damage, 100 - KyrianRacials::FallReductionPercent);
 
                 final_damage = EnvironmentalDamage(DAMAGE_FALL, damage);
             }
@@ -15420,7 +15766,7 @@ bool Player::CanResummonPet(uint32 spellid)
 
     if (IsClass(CLASS_MAGE, CLASS_CONTEXT_PET))
     {
-        if (HasSpell(31687) && HasAuraOrTwin(70937))  //Has [Summon Water Elemental] spell and [Glyph of Eternal Water].
+        if (HasSpellOrTwin(31687) && HasAuraOrTwin(70937))  //Has [Summon Water Elemental] spell and [Glyph of Eternal Water].
             return true;
     }
 
@@ -16985,6 +17331,8 @@ void Player::RefundItem(Item* item)
             ASSERT(msg == EQUIP_ERR_OK); /// Already checked before
             Item* it = StoreNewItem(dest, itemid, true, true);
             SendNewItem(it, count, true, false, true);
+            if (itemid == AscensionBazaarTokenReserve::TOKEN_ITEM)
+                AscensionBazaarTokenReserve::AddReserve(this, count);
         }
     }
 

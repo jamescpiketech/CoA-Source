@@ -1,4 +1,5 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
+#include "AscensionBattlegroundCombat.h"
 #include "AscensionStarcaller.h"
 #include "CellImpl.h"
 #include "GridNotifiers.h"
@@ -104,7 +105,7 @@ bool DelayDamage(Player* player, uint32 amount)
     if (!aura)
         return false;
     State(player).stagger += amount;
-    aura->SetDuration(aura->GetMaxDuration());
+    aura->RefreshDuration();
     return true;
 }
 void PayDelayedDamage(Player* player, uint32 ticks)
@@ -271,7 +272,11 @@ void Aspect(Player* player, Unit* target, uint32 damage, bool forced)
         Stars(player, target);
         if (id == 801128)
         {
-            uint32 value = damage + (player->HasAura(680777) ? player->GetMaxPower(POWER_MANA) / 100 : 0);
+            uint32 manaBonus = player->HasAura(680777)
+                ? AscensionBattlegroundCombat::ScaledOutput(
+                    player, target, player->GetMaxPower(POWER_MANA) / 100, nullptr, false)
+                : 0;
+            uint32 value = damage + manaBonus;
             for (uint32 i = 0; i < 3; ++i)
                 Copy(player, target, 801129, value);
         }
@@ -352,8 +357,18 @@ class starcaller_player : public PlayerScript
 {
   public:
     starcaller_player()
-        : PlayerScript("starcaller_player", {PLAYERHOOK_ON_UPDATE, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_LOGOUT})
+        : PlayerScript("starcaller_player", {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_UPDATE,
+                                              PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_LOGOUT})
     {
+    }
+    void OnPlayerLogin(Player* player) override
+    {
+        using namespace AscensionStarcaller;
+        if (!Owner(player))
+            return;
+        for (uint32 spellId : {573711u, 805527u})
+            if (!player->HasSpell(spellId) && sSpellMgr->GetSpellInfo(spellId))
+                player->learnSpell(spellId, false);
     }
     void OnPlayerBeforeLogout(Player* player) override
     {
@@ -362,6 +377,8 @@ class starcaller_player : public PlayerScript
         {
             PayDelayedDamage(player);
             player->RemoveAurasDueToSpell(954791);
+            player->RemoveAurasDueToSpell(572319);
+            player->RemoveAurasDueToSpell(572318);
         }
     }
     void OnPlayerUpdate(Player* player, uint32 diff) override

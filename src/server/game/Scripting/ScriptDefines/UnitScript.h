@@ -52,10 +52,13 @@ enum UnitHook
     UNITHOOK_ON_SEND_AURA_UPDATE,
     UNITHOOK_MODIFY_SPELL_EFFECT_BASE_VALUE,
     UNITHOOK_CAN_UNIT_ATTACK,
+    UNITHOOK_CAN_UNIT_ASSIST,
     UNITHOOK_SPELL_MAGNET_TARGET,
     UNITHOOK_RESOLVE_SPELL_CAST,
     UNITHOOK_ON_HEALTH_CHANGED,
     UNITHOOK_MODIFY_MELEE_DAMAGE_RANGE,
+    UNITHOOK_MODIFY_SPELL_MISS_CHANCE,
+    UNITHOOK_ON_UPDATE_RUN_SPEED,
     UNITHOOK_END
 };
 
@@ -72,7 +75,7 @@ protected:
 
 public:
     // Resolve metadata before Spell construction, preserving targets, flags and forwarded values.
-    virtual void ResolveSpellCast(Unit* /*caster*/, SpellInfo const*& /*spellInfo*/) { }
+    virtual void ResolveSpellCast(Unit* /*caster*/, SpellInfo const*& /*spellInfo*/, AuraEffect const* /*triggeredByAura*/) { }
 
     // Called when a unit deals healing to another unit
     virtual void OnHeal(Unit* /*healer*/, Unit* /*reciever*/, uint32& /*gain*/) { }
@@ -104,6 +107,10 @@ public:
     // Called with a melee swing's damage range before the roll
     virtual void ModifyMeleeDamageRange(Unit* /*target*/, Unit* /*attacker*/, float& /*minDamage*/, float& /*maxDamage*/) { }
 
+    // Called with the run speed modifiers before slows are applied
+    virtual void OnUnitUpdateRunSpeed(Unit* /*unit*/, int32& /*mainSpeedMod*/, float& /*stackBonus*/,
+        float& /*nonStackBonus*/) { }
+
     // Called when Spell Damage is being Dealt
     virtual void ModifySpellDamageTaken(Unit* /*target*/, Unit* /*attacker*/, int32& /*damage*/, SpellInfo const* /*spellInfo*/) { }
 
@@ -112,8 +119,12 @@ public:
     virtual void ModifySpellEffectBaseValue(Unit const* /*caster*/, SpellInfo const* /*spellInfo*/,
         uint8 /*effectIndex*/, float& /*value*/) { }
 
-    // Called when Heal is Recieved
-    virtual void ModifyHealReceived(Unit* /*target*/, Unit* /*healer*/, uint32& /*heal*/, SpellInfo const* /*spellInfo*/) { }
+    virtual void ModifyHealReceived(Unit* /*first*/, Unit* /*second*/, uint32& /*heal*/, SpellInfo const* /*spellInfo*/) { }
+    virtual void ModifyHealReceivedFor(Unit* /*recipient*/, Unit* first, Unit* second, uint32& heal,
+        SpellInfo const* spellInfo)
+    {
+        ModifyHealReceived(first, second, heal, spellInfo);
+    }
 
     //Called when Damage is Dealt
     virtual uint32 DealDamage(Unit* /*AttackerUnit*/, Unit* /*pVictim*/, uint32 damage,
@@ -121,6 +132,9 @@ public:
                               std::optional<uint32>* /*scriptHealthLeechDamage*/) { return damage; }
 
     virtual void OnBeforeRollMeleeOutcomeAgainst(Unit const* /*attacker*/, Unit const* /*victim*/, WeaponAttackType /*attType*/, int32& /*attackerMaxSkillValueForLevel*/, int32& /*victimMaxSkillValueForLevel*/, int32& /*attackerWeaponSkill*/, int32& /*victimDefenseSkill*/, int32& /*crit_chance*/, int32& /*miss_chance*/, int32& /*dodge_chance*/, int32& /*parry_chance*/, int32& /*block_chance*/ ) {   };
+
+    // Called before a spell's miss roll; missChance is in hundredths of a percent.
+    virtual void ModifySpellMissChance(Unit const* /*caster*/, Unit const* /*victim*/, SpellInfo const* /*spellInfo*/, int32& /*missChance*/) { }
 
     virtual void OnAuraApply(Unit* /*unit*/, Aura* /*aura*/) { }
 
@@ -134,7 +148,9 @@ public:
     [[nodiscard]] virtual bool IfNormalReaction(Unit const* /*unit*/, Unit const* /*target*/, ReputationRank& /*repRank*/) { return true; }
     [[nodiscard]] virtual bool CanUnitAttack(Unit const* /*attacker*/, Unit const* /*target*/,
         SpellInfo const* /*spell*/) { return true; }
-    virtual Unit* SpellMagnetTarget(Unit* /*attacker*/, Unit* /*victim*/, SpellInfo const* /*spell*/) { return nullptr; }
+    [[nodiscard]] virtual bool CanUnitAssist(Unit const* /*assister*/, Unit const* /*target*/,
+        SpellInfo const* /*spell*/) { return true; }
+    virtual Unit* SpellMagnetTarget(Unit* /*attacker*/, Unit* /*victim*/, SpellInfo const* /*spell*/, bool& /*ignoreM2Los*/) { return nullptr; }
 
     [[nodiscard]] virtual bool CanSetPhaseMask(Unit const* /*unit*/, uint32 /*newPhaseMask*/, bool /*update*/) { return true; }
 

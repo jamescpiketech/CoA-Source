@@ -1,4 +1,5 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
+#include "AscensionSpecialization.h"
 #include "AscensionTemplar.h"
 #include "AscensionTemplarData.h"
 #include "CellImpl.h"
@@ -29,7 +30,7 @@ constexpr uint32 oaths[] = {804903, 804904, 804922, 804924, 805332};
 Player* Owner(Unit const* unit)
 {
     Player* player = unit ? const_cast<Unit*>(unit)->ToPlayer() : nullptr;
-    return player && player->getClass() == CLASS_MONK ? player : nullptr;
+    return player && UsesAscensionClassMechanics(player, CLASS_MONK) ? player : nullptr;
 }
 TemplarState& State(Player* player)
 {
@@ -75,6 +76,11 @@ int32 Amount(uint32 spell, uint8 effect, Unit* caster)
 {
     SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
     return info ? info->Effects[effect].CalcValue(caster) : 0;
+}
+float Radius(uint32 spell, uint8 effect, Unit* caster)
+{
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    return info ? info->Effects[effect].CalcRadius(caster) : 0.0f;
 }
 void Cast(Unit* caster, Unit* target, uint32 spell)
 {
@@ -153,29 +159,26 @@ void ClearOaths(Player* player)
     player->RemoveAurasDueToSpell(807764);
     State(player).oath = false;
 }
+void SyncOaths(Player* player)
+{
+    if (Aura* chain = player->GetAura(704576))
+        for (uint32 held : oaths)
+            if (Aura* granted = player->GetAura(held))
+                granted->SetDuration(chain->GetDuration());
+}
 void GrantOath(Player* player, uint32 oath)
 {
     Aura* chain = player->GetAura(704576);
     if (chain && chain->GetStackAmount() >= 10)
         return;
-    bool first = !chain;
     int32 duration = chain ? chain->GetDuration() : 15000;
     Cast(player, player, oath);
     if (Aura* aura = player->GetAura(oath))
         aura->SetDuration(duration);
     Cast(player, player, 704576);
     if (Aura* aura = player->GetAura(704576))
-    {
         aura->SetDuration(aura->GetMaxDuration());
-        for (uint32 held : oaths)
-            if (Aura* granted = player->GetAura(held))
-                granted->SetDuration(aura->GetDuration());
-    }
-    if (first && State(player).retribution)
-    {
-        State(player).retribution = false;
-        GrantOath(player, 804924);
-    }
+    SyncOaths(player);
 }
 void Delay(Player* player, uint32 amount)
 {
@@ -192,6 +195,7 @@ void Delay(Player* player, uint32 amount)
     {
         aura->GetEffect(EFFECT_0)->ChangeAmount(int32(std::min<uint64>(INT32_MAX, uint64(std::max(0, old)) + amount)));
         aura->SetDuration(aura->GetMaxDuration());
+        aura->GetEffect(EFFECT_0)->ResetTicks();
     }
 }
 void ReduceDebt(Player* player, uint32 percent, bool oneTick)
@@ -205,7 +209,11 @@ void ReduceDebt(Player* player, uint32 percent, bool oneTick)
             if (reduction >= amount)
                 aura->Remove();
             else
+            {
                 effect->ChangeAmount(amount - reduction);
+                if (oneTick)
+                    aura->SetDuration(std::max(0, aura->GetDuration() - 1000));
+            }
         }
 }
 void Zealotry(Player* player, Unit* target, bool repeat)

@@ -1,5 +1,6 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 
+#include "AscensionSpecialization.h"
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "DBCStores.h"
@@ -9,6 +10,7 @@
 #include "ScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellAuras.h"
+#include "SpellMgr.h"
 #include "SpellScript.h"
 
 namespace
@@ -27,6 +29,9 @@ constexpr uint32 SPELL_SOULS_FOR_SLAUGHTER_DAMAGE = 575847;
 constexpr uint32 SPELL_HARVESTING_GROUNDS = 705413;
 constexpr uint32 SPELL_HARVESTING_GROUNDS_SLOW = 707591;
 constexpr uint32 NPC_HARVESTING_GROUNDS = 300662;
+constexpr uint32 SPELL_LIMBO = 800845;
+constexpr uint32 SPELL_SOULBENDER = 804004;
+constexpr uint32 SPELL_SOULBENDER_ENERGIZE = 355463;
 
 class reaper_spell_contracts : public GlobalScript
 {
@@ -38,6 +43,14 @@ public:
     {
         if (!info || info->SpellFamilyName != 36)
             return;
+
+        if (info->Id == SPELL_SOULBENDER &&
+            info->Effects[EFFECT_0].ApplyAuraName == SPELL_AURA_PROC_TRIGGER_SPELL &&
+            info->Effects[EFFECT_0].TriggerSpell == SPELL_SOULBENDER_ENERGIZE)
+        {
+            info->ProcFlags = PROC_FLAG_DONE_SPELL_MELEE_DMG_CLASS;
+            info->Effects[EFFECT_0].SpellClassMask = flag96(4, 0, 0);
+        }
 
         if (info->Id == SPELL_HARVESTING_GROUNDS &&
             info->Effects[EFFECT_1].Effect == SPELL_EFFECT_SUMMON &&
@@ -59,6 +72,9 @@ public:
             info->Effects[EFFECT_1].MiscValue == SPELLMOD_EFFECT1 &&
             info->Effects[EFFECT_1].SpellClassMask == flag96(0, 67108864, 0))
             info->Effects[EFFECT_1].MiscValue = SPELLMOD_EFFECT2;
+
+        if (info->Id == SPELL_LIMBO && info->Effects[EFFECT_0].Effect == SPELL_EFFECT_DUMMY)
+            info->Effects[EFFECT_0].Effect = SPELL_EFFECT_HEAL_PCT;
 
         if (info->Id == SPELL_THRESH)
         {
@@ -149,7 +165,7 @@ public:
         void IsSummonedBy(WorldObject* summoner) override
         {
             Player* player = summoner ? summoner->ToPlayer() : nullptr;
-            if (!player || player->getClass() != CLASS_REAPER)
+            if (!player || !UsesAscensionClassMechanics(player, CLASS_REAPER))
                 return;
 
             me->SetOwnerGUID(player->GetGUID());

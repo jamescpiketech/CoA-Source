@@ -36,6 +36,14 @@ bool Derived(SpellInfo const* info)
         return false;
     }
 }
+void Soulfreeze(Player* player, Unit* target, SpellInfo const* info, Spell const* cast)
+{
+    Aura const* dot = target->GetAura(info->Id, player->GetGUID());
+    bool frozen = target->HasAuraState(AURA_STATE_FROZEN) || player->HasAura(801747) ||
+                  (cast && cast->GetScriptValue(801747)) || (dot && dot->GetScriptValue(801747));
+    if (frozen && Chance(player, 572023))
+        Cast(player, target, 801724);
+}
 void LeechArmy(Player* player, uint32 damage, int32 percent)
 {
     auto minions = Minions(player);
@@ -69,7 +77,8 @@ class aura_ascension_necromancer_event : public AuraScript
         SpellInfo const* info = event.GetSpellInfo();
         uint32 damage = event.GetDamageInfo()->GetDamage();
         bool critical = (event.GetHitMask() & PROC_HIT_CRITICAL) != 0;
-        bool periodic = (event.GetTypeMask() & (PROC_FLAG_DONE_PERIODIC | PROC_FLAG_TAKEN_PERIODIC)) != 0 ||
+        bool periodicEvent = (event.GetTypeMask() & (PROC_FLAG_DONE_PERIODIC | PROC_FLAG_TAKEN_PERIODIC)) != 0;
+        bool periodic = periodicEvent ||
                         (info && (info->Id == 800343 || info->Id == 500237 || info->Id == 803779));
         bool melee =
             (event.GetTypeMask() & (PROC_FLAG_DONE_MELEE_AUTO_ATTACK | PROC_FLAG_TAKEN_MELEE_AUTO_ATTACK)) != 0;
@@ -88,7 +97,7 @@ class aura_ascension_necromancer_event : public AuraScript
                 LeechArmy(player, damage, ward->GetAmount());
             if (minion && player->HealthBelowPct(50) && actor->HasAura(560607, player->GetGUID()))
                 Copy(player, player, 561095, uint64(damage) * std::max(0, Amount(560607, 1)) / 100);
-            if (actor->HasAura(800027, player->GetGUID()))
+            if (minion && actor->GetEntry() != 50320 && actor->HasAura(800027, player->GetGUID()))
                 Copy(actor, target, 570050, uint64(damage) * std::max(0, Amount(800027)) / 100);
             if (minion && melee && actor->HasAura(805290, player->GetGUID()))
                 Cast(actor, player, 707000);
@@ -107,14 +116,15 @@ class aura_ascension_necromancer_event : public AuraScript
                     if (Aura* stacks = player->GetAura(707133))
                         stacks->ModStackAmount(-1);
             }
+            bool const periodicParasites = periodic && Chance(player, 561319);
+            if (periodicParasites || Chance(player, 560730))
+                Cast(player, target, 560729);
             if (periodic)
             {
                 if (Chance(player, 300235))
                     BuffArmy(player, 301334, true);
                 if (player->HasAura(573223))
                     Copy(player, target, 573242, uint64(damage) * 20 / 100);
-                if (Chance(player, 561319) || Chance(player, 560730))
-                    Cast(player, target, 560729);
                 if (Chance(player, 806086))
                     Summon(player, 806087, target, target->GetPosition());
                 if (Chance(player, 807700))
@@ -123,23 +133,16 @@ class aura_ascension_necromancer_event : public AuraScript
                     Reduce(player, 533236, INT32_MAX);
                 if (info && Named(info, 500968) && (Chance(player, 705747) || Chance(player, 707880)))
                     Summon(player, 525379, target, target->GetPosition());
-                if (critical && player->HasAura(705752))
-                    Cast(player, player, 706424);
             }
-            else if (critical && player->HasAura(705752))
-                Cast(player, player, 705753);
+            if (critical && player->HasAura(705752))
+                Cast(player, player, periodicEvent ? 706424 : 705753);
             if (critical && Chance(player, 806321))
                 Plague(player, target);
             if (info && (info->SchoolMask & SPELL_SCHOOL_MASK_FROST))
             {
                 if (Chance(player, 531135))
                     Cast(player, target, 706732);
-                Spell const* cast = event.GetProcSpell();
-                Aura const* dot = info ? target->GetAura(info->Id, player->GetGUID()) : nullptr;
-                bool frozen = target->HasAuraState(AURA_STATE_FROZEN) || player->HasAura(801747) ||
-                              (cast && cast->GetScriptValue(801747)) || (dot && dot->GetScriptValue(801747));
-                if (frozen && Chance(player, 572023))
-                    Cast(player, target, 801724);
+                Soulfreeze(player, target, info, event.GetProcSpell());
                 if (critical)
                 {
                     if (player->HasAura(707562))
@@ -159,44 +162,33 @@ class aura_ascension_necromancer_event : public AuraScript
         }
         if (minion)
         {
-            uint8 cost = 1;
-            for (auto const& row : State(player).minions)
-                if (row.guid == actor->GetGUID())
-                    cost = std::max<uint8>(1, row.cost);
-            if (Chance(player, 531128, cost))
-                Cast(player, player, 531129);
             if (actor->HasAura(560798, player->GetGUID()))
                 Reduce(player, 801938, std::abs(Amount(806322)));
             if (actor->GetEntry() == 50073 && Chance(player, 503740))
                 Cast(player, actor, 707014);
+            if (actor->GetEntry() == 50385 && (!info || info->Id != 504022))
+                Cast(actor, actor, 504022);
             if (melee && actor->GetEntry() == 50078 && roll_chance_i(sSpellMgr->GetSpellInfo(805023)->ProcChance))
                 Cast(actor, target, 805024);
             if (melee && actor->GetEntry() == 503200 && actor->HasAura(531133))
                 Cast(actor, target, 531132);
+            if (critical && info && (info->SchoolMask & SPELL_SCHOOL_MASK_FROST) && player->HasAura(707562))
+                Cast(player, player, 712434);
             if (critical && Chance(player, 537208, 1, 1000))
                 Reduce(player, 805029, std::abs(Amount(680553)));
-            if (critical && melee && Chance(player, 638403))
+            if (critical && melee && MinionChance(player, actor, 638403))
                 Copy(actor, target, 801241, uint64(damage) * std::max(0, Amount(638403, 1)) / 100);
             if (critical && (actor->GetEntry() == 50068 || actor->GetEntry() == 50115) && player->HasAura(707283))
                 Cast(actor, target, 707284);
             if (Chance(player, player->HasAura(707882) ? 707882 : 707001))
+                Cast(actor, target, 707002);
+            if (MinionChance(player, actor, 802986))
             {
-                uint32 count = 0;
-                uint32 cap = std::max(1, Amount(player->HasAura(707882) ? 707882 : 707001));
-                for (Unit* nearby : Nearby(target, 8.0f))
-                    if (player->IsValidAttackTarget(nearby))
-                    {
-                        Cast(actor, nearby, 707002);
-                        if (++count >= cap)
-                            break;
-                    }
-            }
-            if (Chance(player, 802986))
-            {
-                Cast(player, actor, 807653);
+                Cast(actor, actor, 807653);
+                Cast(actor, actor, 807765);
                 Cast(actor, actor, 504022);
             }
-            if (target->HasAura(560729, player->GetGUID()) && player->HasAura(561319))
+            if (target->HasAura(560729, player->GetGUID()))
                 Copy(actor, target, 561318, uint64(damage) * std::max(0, Amount(561319)) / 100);
             if (player->HasAura(704721) &&
                 (!info || (info->SchoolMask & (SPELL_SCHOOL_MASK_NORMAL | SPELL_SCHOOL_MASK_FROST))) &&
@@ -217,6 +209,24 @@ class aura_ascension_necromancer_event : public AuraScript
     {
         DoCheckProc += AuraCheckProcFn(aura_ascension_necromancer_event::Check);
         OnProc += AuraProcFn(aura_ascension_necromancer_event::Proc);
+    }
+};
+
+class spell_ascension_necromancer_harrowing_winds : public SpellScript
+{
+    PrepareSpellScript(spell_ascension_necromancer_harrowing_winds);
+
+    void HandleHit()
+    {
+        Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+        Unit* target = GetHitUnit();
+        if (player && target && GetHitDamage() > 0 && (GetSpellInfo()->SchoolMask & SPELL_SCHOOL_MASK_FROST))
+            Soulfreeze(player, target, GetSpellInfo(), GetSpell());
+    }
+
+    void Register() override
+    {
+        AfterHit += SpellHitFn(spell_ascension_necromancer_harrowing_winds::HandleHit);
     }
 };
 
@@ -243,6 +253,32 @@ class aura_ascension_necromancer_ghoul_mastery : public AuraScript
     void Register() override
     {
         DoCheckProc += AuraCheckProcFn(aura_ascension_necromancer_ghoul_mastery::Check);
+    }
+};
+
+class aura_ascension_necromancer_overwhelming_force : public AuraScript
+{
+    PrepareAuraScript(aura_ascension_necromancer_overwhelming_force);
+
+    bool Validate(SpellInfo const*) override
+    {
+        return ValidateSpellInfo({531131});
+    }
+
+    bool Check(ProcEventInfo& event)
+    {
+        Unit* minion = GetTarget();
+        Player* player = Owner(minion);
+        Unit* target = event.GetActionTarget();
+        DamageInfo const* damage = event.GetDamageInfo();
+        return player && GetCaster() == player && minion->IsCreature() && IsMinion(player, minion) &&
+            event.GetActor() == minion && target && player->IsValidAttackTarget(target) && damage &&
+            damage->GetDamage();
+    }
+
+    void Register() override
+    {
+        DoCheckProc += AuraCheckProcFn(aura_ascension_necromancer_overwhelming_force::Check);
     }
 };
 
@@ -315,6 +351,8 @@ class necromancer_defense : public UnitScript
 void AddAscensionNecromancerEventScripts()
 {
     RegisterSpellScript(aura_ascension_necromancer_event);
+    RegisterSpellScript(spell_ascension_necromancer_harrowing_winds);
     RegisterSpellScript(aura_ascension_necromancer_ghoul_mastery);
+    RegisterSpellScript(aura_ascension_necromancer_overwhelming_force);
     new necromancer_defense();
 }

@@ -1,6 +1,8 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 
+#include "AscensionBattlegroundCombat.h"
 #include "AscensionWitchHunterCompletion.h"
+#include "EventMap.h"
 #include "Player.h"
 #include "Random.h"
 #include "ScriptMgr.h"
@@ -11,7 +13,10 @@
 #include "SpellScript.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
+#include <mutex>
+#include <unordered_map>
 
 namespace
 {
@@ -55,6 +60,11 @@ bool Extra(SpellInfo const* info)
     }
 }
 
+bool DawnFromFireExtra(uint32 aura, SpellInfo const* info)
+{
+    return aura == 705484 && info && (info->Id == 802850 || info->Id == 807262);
+}
+
 bool HasOwnedTormentor(Unit* target, ObjectGuid caster)
 {
     for (auto const& [key, application] : target->GetAppliedAuras())
@@ -83,8 +93,7 @@ void StrikeShadowRage(Unit* attacker, AuraEffect* rage, Unit* target)
     Player* caster = Owner(rage->GetCaster());
     if (!caster)
         return;
-    uint32 stacks = std::max<uint32>(1, rage->GetBase()->GetStackAmount());
-    int32 value = rage->GetAmount() + int32(stacks * caster->GetTotalAttackPowerValue(RANGED_ATTACK) * 0.15f);
+    int32 value = rage->GetAmount() + int32(caster->GetTotalAttackPowerValue(RANGED_ATTACK) * 0.15f);
     attacker->CastCustomSpell(567570, SPELLVALUE_BASE_POINT0, value, target, TRIGGERED_FULL_MASK, nullptr, rage,
                               caster->GetGUID());
 }
@@ -117,7 +126,7 @@ class aura_ascension_witch_hunter_event : public AuraScript
         bool critical = event.GetHitMask() & PROC_HIT_CRITICAL;
         bool avoid = event.GetHitMask() & (PROC_HIT_DODGE | PROC_HIT_PARRY);
         SpellInfo const* info = event.GetSpellInfo();
-        if (outgoing && Extra(info))
+        if (outgoing && Extra(info) && !DawnFromFireExtra(id, info))
             return false;
         bool autoMelee = event.GetTypeMask() & PROC_FLAG_DONE_MELEE_AUTO_ATTACK;
         bool autoRanged = event.GetTypeMask() & PROC_FLAG_DONE_RANGED_AUTO_ATTACK;
@@ -161,6 +170,7 @@ class aura_ascension_witch_hunter_event : public AuraScript
                 return outgoing && Direct(event) && info && player->IsTwoHandUsed() && event.GetProcSpell() &&
                        event.GetProcSpell()->TryMarkScriptEventHandled(29);
             case 680528:
+                return outgoing && Direct(event) && (Dawn(info) || RavenHillDawn(info));
             case 680504:
             case 680530:
             case 806188:
@@ -243,14 +253,8 @@ class aura_ascension_witch_hunter_event : public AuraScript
                 self(504247);
                 break;
             case 92093:
-            {
-                DamageInfo const* shot = event.GetDamageInfo();
-                uint32 speedFactor = uint32(owner->GetAttackTime(RANGED_ATTACK) / 1000.0f * 3.5f);
-                if (event.GetHitMask() & PROC_HIT_CRITICAL)
-                    speedFactor *= 2;
-                owner->RewardRage(shot->GetDamage() + shot->GetAbsorb(), speedFactor, true);
+                self(521239);
                 break;
-            }
             case 804404:
                 self(500161);
                 break;
@@ -397,9 +401,14 @@ class aura_ascension_witch_hunter_event : public AuraScript
                 }
                 break;
             case 681329:
+                Cast(owner, other, 681392);
+                Cast(owner, other, 681392);
+                self(1257670);
+                break;
             case 681488:
-                Cast(owner, other, 681392);
-                Cast(owner, other, 681392);
+                Cast(owner, other, 681489);
+                Cast(owner, other, 681489);
+                Cast(owner, other, 681489);
                 self(1257670);
                 break;
             case 806195:
@@ -427,7 +436,12 @@ class aura_ascension_witch_hunter_event : public AuraScript
                     for (Unit* target : Nearby(other, 5.0f))
                         if (target != other && owner->IsValidAttackTarget(target))
                         {
-                            owner->CastCustomSpell(567570, SPELLVALUE_BASE_POINT0, int32(damage), target,
+                            int32 cleaveDamage = damage
+                                ? std::max<int32>(1, int32(std::llround(double(damage) *
+                                    double(AscensionBattlegroundCombat::UnscaledFactor(
+                                        owner, target, sSpellMgr->GetSpellInfo(567570), false)))))
+                                : 0;
+                            owner->CastCustomSpell(567570, SPELLVALUE_BASE_POINT0, cleaveDamage, target,
                                                    TRIGGERED_FULL_MASK, nullptr, GetEffect(EFFECT_0),
                                                    caster->GetGUID());
                             CleaveShadowRage(owner, target, event);
@@ -472,10 +486,196 @@ class aura_ascension_witch_hunter_anguish : public AuraScript
                                               SPELL_AURA_ADD_PCT_MODIFIER, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
     }
 };
+
+constexpr uint32 SPELL_UNBROKEN = 707407;
+constexpr uint32 SPELL_UNBROKEN_AP = 707487;
+constexpr uint32 UNBROKEN_CONVERSION_DEMON = 325;
+constexpr uint32 UNBROKEN_CONVERSION_UNDEAD = 150;
+constexpr uint32 UNBROKEN_CONVERSION_DEFAULT = 75;
+constexpr uint32 UNBROKEN_CONVERSION_SCALE = 1000;
+constexpr uint32 UNBROKEN_CAP_PERCENT = 20;
+constexpr uint32 UNBROKEN_VERSUS_PERCENT = 50;
+constexpr uint32 UNBROKEN_DECAY_COMBAT_PERCENT = 5;
+constexpr uint32 UNBROKEN_DECAY_IDLE_PERCENT = 10;
+constexpr uint32 UNBROKEN_DECAY_EVENT = 1;
+constexpr uint32 UNBROKEN_DECAY_INTERVAL = 2000;
+
+struct UnbrokenState
+{
+    EventMap decay;
+    uint32 amount = 0;
+};
+
+std::unordered_map<ObjectGuid, UnbrokenState> unbrokenStates;
+std::mutex unbrokenStatesMutex;
+
+UnbrokenState& UnbrokenStateFor(Player* player)
+{
+    std::lock_guard<std::mutex> lock(unbrokenStatesMutex);
+    return unbrokenStates.try_emplace(player->GetGUID()).first->second;
+}
+
+UnbrokenState* UnbrokenStateOf(Player* player)
+{
+    std::lock_guard<std::mutex> lock(unbrokenStatesMutex);
+    auto itr = unbrokenStates.find(player->GetGUID());
+    return itr == unbrokenStates.end() ? nullptr : &itr->second;
+}
+
+uint32 UnbrokenConversion(Unit* attacker)
+{
+    if (!attacker)
+        return UNBROKEN_CONVERSION_DEFAULT;
+    switch (attacker->GetCreatureType())
+    {
+    case CREATURE_TYPE_DEMON:
+        return UNBROKEN_CONVERSION_DEMON;
+    case CREATURE_TYPE_UNDEAD:
+        return UNBROKEN_CONVERSION_UNDEAD;
+    default:
+        return UNBROKEN_CONVERSION_DEFAULT;
+    }
+}
+
+void UnbrokenApply(Player* player, uint32 amount)
+{
+    if (!amount)
+    {
+        player->RemoveAurasDueToSpell(SPELL_UNBROKEN_AP);
+        return;
+    }
+    if (!player->HasAura(SPELL_UNBROKEN_AP))
+        player->AddAura(SPELL_UNBROKEN_AP, player);
+    Aura* aura = player->GetAura(SPELL_UNBROKEN_AP);
+    if (!aura)
+        return;
+    int32 versus = int32(CalculatePct(amount, UNBROKEN_VERSUS_PERCENT));
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (AuraEffect* effect = aura->GetEffect(i))
+            effect->ChangeAmount(i == EFFECT_0 ? int32(amount) : versus);
+}
+
+void UnbrokenGain(Player* player, Unit* attacker, uint32 damage)
+{
+    if (!player || !damage || !player->IsAlive() || !player->HasAura(SPELL_UNBROKEN))
+        return;
+    UnbrokenState& state = UnbrokenStateFor(player);
+    uint32 cap = uint32(CalculatePct(player->GetMaxHealth(), UNBROKEN_CAP_PERCENT));
+    if (cap && AscensionBattlegroundCombat::SharedTopLevel(player, player) != 0)
+        cap = std::max<uint32>(1, uint32(std::llround(
+            double(cap) * double(AscensionBattlegroundCombat::UnitUnscaledFactor(player)))));
+    uint32 effectiveDamage = damage;
+    if (attacker && player->IsHostileTo(attacker) &&
+        AscensionBattlegroundCombat::SharedTopLevel(player, attacker) != 0)
+        effectiveDamage = std::max<uint32>(1, uint32(std::llround(
+            double(damage) * double(AscensionBattlegroundCombat::UnitUnscaledFactor(player)))));
+    uint32 gain = std::max<uint32>(
+        1, uint32(uint64(effectiveDamage) * UnbrokenConversion(attacker) / UNBROKEN_CONVERSION_SCALE));
+    state.amount = std::min(cap, state.amount + gain);
+    UnbrokenApply(player, state.amount);
+}
+
+class witch_hunter_unbroken_damage : public UnitScript
+{
+  public:
+    witch_hunter_unbroken_damage()
+        : UnitScript("witch_hunter_unbroken_damage", true,
+                     {UNITHOOK_MODIFY_MELEE_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN})
+    {
+    }
+
+    void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& damage) override
+    {
+        if (Player* player = Owner(target))
+            UnbrokenGain(player, attacker,
+                AscensionBattlegroundCombat::ScaledOutput(attacker, target, damage, nullptr, false));
+    }
+
+    void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* info) override
+    {
+        if (damage <= 0)
+            return;
+        if (Player* player = Owner(target))
+            UnbrokenGain(player, attacker,
+                AscensionBattlegroundCombat::ScaledOutput(attacker, target, uint32(damage), info, false));
+    }
+};
+
+class witch_hunter_unbroken_contracts : public GlobalScript
+{
+  public:
+    witch_hunter_unbroken_contracts()
+        : GlobalScript("witch_hunter_unbroken_contracts", {GLOBALHOOK_ON_LOAD_SPELL_CUSTOM_ATTR})
+    {
+    }
+
+    void OnLoadSpellCustomAttr(SpellInfo* info) override
+    {
+        if (info && info->Id == SPELL_UNBROKEN_AP)
+            info->AttributesCu |= SPELL_ATTR0_CU_AURA_CANNOT_BE_SAVED;
+    }
+};
+
+class witch_hunter_unbroken_decay : public PlayerScript
+{
+  public:
+    witch_hunter_unbroken_decay()
+        : PlayerScript("witch_hunter_unbroken_decay", {PLAYERHOOK_ON_UPDATE, PLAYERHOOK_ON_LOGOUT})
+    {
+    }
+
+    void OnPlayerUpdate(Player* player, uint32 diff) override
+    {
+        Player* hunter = Owner(player);
+        if (!hunter)
+            return;
+        UnbrokenState* state = UnbrokenStateOf(hunter);
+        if (!state)
+            return;
+        if (!hunter->HasAura(SPELL_UNBROKEN))
+        {
+            UnbrokenApply(hunter, 0);
+            std::lock_guard<std::mutex> lock(unbrokenStatesMutex);
+            unbrokenStates.erase(hunter->GetGUID());
+            return;
+        }
+        if (!hunter->IsAlive() || !hunter->HasAura(SPELL_UNBROKEN_AP))
+        {
+            state->amount = 0;
+            UnbrokenApply(hunter, 0);
+            return;
+        }
+        if (state->amount && !state->decay.HasTimeUntilEvent(UNBROKEN_DECAY_EVENT))
+            state->decay.ScheduleEvent(UNBROKEN_DECAY_EVENT, Milliseconds(UNBROKEN_DECAY_INTERVAL));
+        state->decay.Update(diff);
+        while (state->decay.ExecuteEvent())
+        {
+            if (!state->amount)
+                continue;
+            uint32 percent = hunter->IsInCombat() ? UNBROKEN_DECAY_COMBAT_PERCENT : UNBROKEN_DECAY_IDLE_PERCENT;
+            uint32 loss = std::max<uint32>(1, uint32(CalculatePct(state->amount, percent)));
+            state->amount = state->amount > loss ? state->amount - loss : 0;
+            UnbrokenApply(hunter, state->amount);
+            if (state->amount)
+                state->decay.ScheduleEvent(UNBROKEN_DECAY_EVENT, Milliseconds(UNBROKEN_DECAY_INTERVAL));
+        }
+    }
+
+    void OnPlayerLogout(Player* player) override
+    {
+        if (!player)
+            return;
+        std::lock_guard<std::mutex> lock(unbrokenStatesMutex);
+        unbrokenStates.erase(player->GetGUID());
+    }
+};
 }
 
 void AddAscensionWitchHunterEventScripts()
 {
     RegisterSpellScript(aura_ascension_witch_hunter_event);
     RegisterSpellScript(aura_ascension_witch_hunter_anguish);
+    new witch_hunter_unbroken_contracts();
+    new witch_hunter_unbroken_damage();
+    new witch_hunter_unbroken_decay();
 }

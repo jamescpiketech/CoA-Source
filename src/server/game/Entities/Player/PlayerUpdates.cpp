@@ -42,6 +42,7 @@
 #include "WeatherMgr.h"
 #include "WorldState.h"
 #include "WorldStatePackets.h"
+#include <algorithm>
 #include <limits>
 
 /// @todo: this import is not necessary for compilation and marked as unused by the IDE
@@ -139,6 +140,11 @@ void Player::Update(uint32 p_time)
         stmt->SetData(3, GetSession()->GetAccountId());
         LoginDatabase.Execute(stmt);
     }
+
+    FlushQuestLogExtended();
+
+    if (m_questLogPromotionPending && IsInWorld())
+        PromoteOverflowQuests();
 
     if (!m_timedquests.empty())
     {
@@ -829,6 +835,8 @@ void Player::RewardProfessionXP(uint32 skillId, uint32 current, uint32 gray, uin
         case SKILL_TAILORING: profession = RATE_XP_PROFESSION_TAILORING; break;
         case SKILL_LOCKPICKING: profession = RATE_XP_PROFESSION_LOCKPICKING; break;
         case SKILL_INSCRIPTION: profession = RATE_XP_PROFESSION_INSCRIPTION; break;
+        case SKILL_WOODCUTTING: profession = RATE_XP_PROFESSION_WOODCUTTING; break;
+        case SKILL_WOODWORKING: profession = RATE_XP_PROFESSION_WOODWORKING; break;
         case SKILL_ENCHANTING:
             profession = disenchanting ? RATE_XP_PROFESSION_DISENCHANTING : RATE_XP_PROFESSION_ENCHANTING;
             break;
@@ -851,7 +859,9 @@ void Player::RewardProfessionXP(uint32 skillId, uint32 current, uint32 gray, uin
         return !noBonusExperience || effect->GetAmount() <= 0;
     });
     double const reward = rates * auraMultiplier;
-    uint32 xp = static_cast<uint32>(std::min(reward, double(std::numeric_limits<uint32>::max())));
+    uint32 xp = reward > 0.0
+        ? std::max<uint32>(1u, static_cast<uint32>(std::min(reward, double(std::numeric_limits<uint32>::max()))))
+        : 0;
     sScriptMgr->OnPlayerGiveXP(this, xp, nullptr, XPSOURCE_PROFESSION);
     GiveXP(xp, nullptr, 1.0f, false, XPSOURCE_PROFESSION);
 }
@@ -1148,7 +1158,7 @@ void Player::UpdateCombatSkills(Unit* victim, WeaponAttackType attType, bool def
     }
 
     uint8 greylevel = Acore::XP::GetGrayLevel(playerLevel);
-    uint8 moblevel = defence ? victim->getLevelForTarget(this) : victim->GetLevel(); // if defense than victim == attacker
+    uint8 moblevel = defence ? victim->getRewardLevelForTarget(this) : victim->GetLevel(); // if defense than victim == attacker
     if (!defence)
         if (Creature const* creature = victim->ToCreature())
             if (uint8 const view = LocalLevelScaling::ViewLevelFor(this, creature))
@@ -1780,6 +1790,8 @@ inline void UpdateVisibilityOf_helper(Player* player, Player* target,
 {
     player->GetObjectVisibilityContainer().LinkWorldObjectVisibility(target);
     v.push_back(target);
+    target->SendBodyShapeTo(player);
+    target->SendRetailLookTo(player);
 }
 
 template <class T>
@@ -1852,6 +1864,12 @@ void Player::UpdateVisibilityOf(WorldObject* target)
         {
             target->SendUpdateToPlayer(this);
             GetObjectVisibilityContainer().LinkWorldObjectVisibility(target);
+
+            if (Player* other = target->ToPlayer())
+            {
+                other->SendBodyShapeTo(this);
+                other->SendRetailLookTo(this);
+            }
 
             // target aura duration for caster show only if target exist at
             // caster client send data at target visibility change (adding to

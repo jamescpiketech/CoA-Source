@@ -1,6 +1,7 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 
 #include "AscensionReaperTalentProcs.h"
+#include "AscensionSpecialization.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -18,6 +19,8 @@ namespace
 using AscensionReaperTalentProcs::Rules;
 
 constexpr uint32 CrimsonDeath = 705414;
+constexpr uint32 SoulrotTalent = 805196;
+constexpr uint32 SoulrotDebuff = 804660;
 constexpr uint32 JailersWill = 524939;
 constexpr uint32 JailersWillHelper = 578264;
 constexpr float JailersWillStrengthCoefficient = 0.3f;
@@ -27,6 +30,7 @@ constexpr uint32 DeathchaserExtender = 807546;
 constexpr uint32 DeathchaserFirstRank = 805190;
 constexpr uint32 SoulsForSlaughterDamage = 575847;
 constexpr uint32 SoulforgedWeaponryFreeMurder = 705964;
+constexpr uint32 SoulGenerator = 520056;
 
 class reaper_soulforged_weaponry_metadata : public GlobalScript
 {
@@ -54,7 +58,8 @@ class aura_ascension_reaper_souls_for_slaughter : public AuraScript
         Unit* player = GetTarget();
         Unit* target = event.GetActionTarget();
         DamageInfo const* damage = event.GetDamageInfo();
-        return player->IsPlayer() && player->getClass() == CLASS_REAPER && player->IsAlive() &&
+        return player->IsPlayer() && UsesAscensionClassMechanics(player->ToPlayer(), CLASS_REAPER) &&
+            player->IsAlive() &&
             player == GetCaster() && event.GetActor() == player && !event.GetSpellInfo() && target &&
             target != player && !player->IsFriendlyTo(target) && damage && damage->GetDamage() &&
             (event.GetTypeMask() & PROC_FLAG_DONE_MELEE_AUTO_ATTACK);
@@ -95,7 +100,7 @@ class aura_ascension_reaper_jailers_will_helper : public AuraScript
     bool Load() override
     {
         Unit* owner = GetUnitOwner();
-        return owner && owner->IsPlayer() && owner->getClass() == CLASS_REAPER &&
+        return owner && owner->IsPlayer() && UsesAscensionClassMechanics(owner->ToPlayer(), CLASS_REAPER) &&
             GetCasterGUID() == owner->GetGUID() && owner->HasAura(JailersWill);
     }
 
@@ -118,6 +123,8 @@ class spell_ascension_reaper_talent_proc : public AuraScript
 
     bool CheckProc(ProcEventInfo& eventInfo)
     {
+        if (GetId() == SoulGenerator)
+            return false;
         auto rule = std::find_if(Rules.begin(), Rules.end(),
             [this](AscensionReaperTalentProcs::Rule const& entry)
             {
@@ -144,11 +151,29 @@ class spell_ascension_reaper_talent_proc : public AuraScript
             GetTarget()->CastSpell(event.GetActionTarget(), source->Id, TRIGGERED_FULL_MASK, nullptr, effect);
     }
 
+    void StackSoulrotWithoutRefresh(AuraEffect const* effect, ProcEventInfo& event)
+    {
+        PreventDefaultAction();
+        Unit* reaper = GetTarget();
+        Unit* victim = event.GetActionTarget();
+        if (!victim)
+            return;
+
+        Aura* existing = victim->GetAura(SoulrotDebuff, reaper->GetGUID());
+        int32 const remaining = existing ? existing->GetDuration() : 0;
+        reaper->CastSpell(victim, SoulrotDebuff, TRIGGERED_FULL_MASK, nullptr, effect);
+        if (existing && victim->GetAura(SoulrotDebuff, reaper->GetGUID()) == existing)
+            existing->SetDuration(remaining);
+    }
+
     void Register() override
     {
         DoCheckProc += AuraCheckProcFn(spell_ascension_reaper_talent_proc::CheckProc);
         if (m_scriptSpellId == CrimsonDeath)
             OnEffectProc += AuraEffectProcFn(spell_ascension_reaper_talent_proc::RepeatSlaughter,
+                EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
+        else if (m_scriptSpellId == SoulrotTalent)
+            OnEffectProc += AuraEffectProcFn(spell_ascension_reaper_talent_proc::StackSoulrotWithoutRefresh,
                 EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
     }
 };

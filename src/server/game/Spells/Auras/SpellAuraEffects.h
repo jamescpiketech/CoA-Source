@@ -151,6 +151,7 @@ private:
     int32 m_periodicTimer;
     int32 m_amplitude;
     uint32 m_tickNumber;
+    mutable double m_venthyrFeastLeechRemainder = 0.0;
 
     uint8 const m_effIndex;
     bool m_canBeRecalculated;
@@ -284,6 +285,7 @@ public:
     void HandleAuraModWeaponCritPercent(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleModHitChance(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleAscensionModHitChanceAll(AuraApplication const* aurApp, uint8 mode, bool apply) const;
+    void HandleAscensionModCritChance(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleModSpellHitChance(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleModSpellCritChance(AuraApplication const* aurApp, uint8 mode, bool apply) const;
     void HandleModSpellCritChanceShool(AuraApplication const* aurApp, uint8 mode, bool apply) const;

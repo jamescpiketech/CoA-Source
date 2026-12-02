@@ -1,4 +1,5 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
+#include "AscensionSpecialization.h"
 #include "ObjectAccessor.h"
 #include "AscensionWildcard.h"
 #include "Player.h"
@@ -8,6 +9,8 @@
 #include "SpellAuras.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
+
+#include <algorithm>
 
 namespace
 {
@@ -42,7 +45,7 @@ constexpr uint32 HURRICANE_STRIKE_DIRECTIONS = 5;
 bool CanUseHurricane(Unit* caster, uint32 spell)
 {
     Player* player = caster ? caster->ToPlayer() : nullptr;
-    return player && ((spell == SPELL_HURRICANE && player->getClass() == CLASS_SPIRIT_MAGE) ||
+    return player && ((spell == SPELL_HURRICANE && UsesAscensionClassMechanics(player, CLASS_SPIRIT_MAGE)) ||
         (spell == SPELL_RUNIC_HURRICANE && AscensionWildcard::IsWildcardHero(player)));
 }
 
@@ -76,16 +79,16 @@ bool StrikeHurricane(Unit* player, Aura* aura)
     aura->SetScriptValue(SPELL_HURRICANE_HIT, strikes + 1);
     float const angle = player->GetOrientation() +
         float(strikes % HURRICANE_STRIKE_DIRECTIONS) * 2.0f * float(M_PI) / float(HURRICANE_STRIKE_DIRECTIONS);
-    float const x = target->GetPositionX() + std::cos(angle) * HURRICANE_STRIKE_DISTANCE;
-    float const y = target->GetPositionY() + std::sin(angle) * HURRICANE_STRIKE_DISTANCE;
+    float x = target->GetPositionX() + std::cos(angle) * HURRICANE_STRIKE_DISTANCE;
+    float y = target->GetPositionY() + std::sin(angle) * HURRICANE_STRIKE_DISTANCE;
     float z = target->GetPositionZ();
-    if (!player->IsUnderWater())
+    if (player->GetMap()->CheckCollisionAndGetValidCoords(player, target->GetPositionX(), target->GetPositionY(),
+            target->GetPositionZ(), x, y, z, false))
     {
-        float const ground = player->GetMap()->GetHeight(x, y, player->GetPositionZ() + 2.0f, true, 10.0f);
-        if (ground > INVALID_HEIGHT)
-            z = ground;
+        if (player->IsUnderWater())
+            z = std::max(z, target->GetPositionZ());
+        player->NearTeleportTo(x, y, z, player->GetOrientation());
     }
-    player->NearTeleportTo(x, y, z, player->GetOrientation());
     player->SetFacingToObject(target);
     player->CastSpell(target,
         aura->GetId() == SPELL_RUNIC_HURRICANE ? SPELL_RUNIC_HURRICANE_HIT : SPELL_HURRICANE_HIT, true);
@@ -171,7 +174,10 @@ class spell_ascension_hurricane_damage : public SpellScript
 {
     PrepareSpellScript(spell_ascension_hurricane_damage);
 
-    bool Load() override { return GetCaster()->IsPlayer() && GetCaster()->getClass() == CLASS_SPIRIT_MAGE; }
+    bool Load() override
+    {
+        return GetCaster()->IsPlayer() && UsesAscensionClassMechanics(GetCaster()->ToPlayer(), CLASS_SPIRIT_MAGE);
+    }
 
     void Scale()
     {

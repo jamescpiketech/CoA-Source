@@ -11,15 +11,17 @@
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
 #include <algorithm>
+#include <numbers>
 #include <set>
 namespace AscensionPyromancer
 {
-void Summon(Player* player, uint32 entry, uint32 propertiesId, Position const& position, uint32 duration)
+void Summon(Player* player, uint32 entry, uint32 propertiesId, Position const& position, uint32 duration,
+            uint32 spellId)
 {
     auto properties = sSummonPropertiesStore.LookupEntry(propertiesId);
     if (!player || !player->IsAlive() || !properties || (entry != 50258 && entry != 50359 && entry != 52258))
         return;
-    if (TempSummon* summon = player->GetMap()->SummonCreature(entry, position, properties, duration, player))
+    if (TempSummon* summon = player->GetMap()->SummonCreature(entry, position, properties, duration, player, spellId))
         summon->SetTempSummonType(duration ? TEMPSUMMON_TIMED_DESPAWN : TEMPSUMMON_DEAD_DESPAWN);
 }
 bool CanPhoenixCommand(Player* player, Unit* target, bool dive)
@@ -53,6 +55,8 @@ Milliseconds PhoenixPeriod(Player* player)
     player->ApplySpellMod(712290, SPELLMOD_ACTIVATION_TIME, period);
     return Milliseconds(std::max(period, 1));
 }
+constexpr float PhoenixFollowAngle = 3.0f * std::numbers::pi_v<float> / 2.0f;
+
 struct npc_ascension_pyromancer_summon : public ScriptedAI
 {
     explicit npc_ascension_pyromancer_summon(Creature* creature) : ScriptedAI(creature) {}
@@ -85,6 +89,8 @@ struct npc_ascension_pyromancer_summon : public ScriptedAI
                 old->DespawnOrUnsummon();
             owned = me->GetGUID();
         }
+        if (me->GetEntry() == 50258 && me->IsGuardian())
+            static_cast<Minion*>(me)->SetFollowAngle(PhoenixFollowAngle);
         if (me->GetEntry() == 50359)
             me->CastSpell(me, 704279, true);
         timers.ScheduleEvent(1, me->GetEntry() == 50258 ? PhoenixPeriod(player) : 200ms);
@@ -175,7 +181,9 @@ struct npc_ascension_pyromancer_summon : public ScriptedAI
         if (diveTime)
         {
             Shields(player);
-            diveTime = diveTime > diff ? diveTime - diff : 0;
+            diveTime = me->GetMotionMaster()->GetCurrentMovementGeneratorType() == IDLE_MOTION_TYPE
+                           ? 0
+                           : (diveTime > diff ? diveTime - diff : 0);
             if (!diveTime)
                 ShowNativeModel();
         }

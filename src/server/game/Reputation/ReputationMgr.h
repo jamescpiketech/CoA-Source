@@ -62,14 +62,19 @@ public:                                                 // constructors and glob
 
     void SaveToDB(CharacterDatabaseTransaction trans);
     void LoadFromDB(PreparedQueryResult result);
-    void ApplyStartingZoneReputation();
 public:                                                 // statics
+    // CoA home-race reputation (ReputationMgr.cpp): race mask of the race's home race, and the stored-standing offset a fresh
+    // character of that race starts with (home base - DBC twin base)
+    static uint32 HomeRaceMaskOf(uint8 race);
+    static int32 StartingOffset(FactionEntry const* factionEntry, uint8 race, uint32 classMask);
     static const int32 PointsInRank[MAX_REPUTATION_RANK];
     static const int32 Reputation_Cap;
     static const int32 Reputation_Bottom;
 
     static ReputationRank ReputationToRank(int32 standing);
     static int32 ReputationRankToStanding(ReputationRank rank);
+    static int32 GetBaseReputation(FactionEntry const* factionEntry, uint32 raceMask, uint32 classMask);
+    static uint32 GetDefaultStateFlags(FactionEntry const* factionEntry, uint32 raceMask, uint32 classMask);
 
 public:                                                 // accessors
     uint8 GetVisibleFactionCount() const { return _visibleFactionCount; }
@@ -139,6 +144,7 @@ public:                                                 // senders
 private:                                                // internal helper functions
     void Initialize();
     uint32 GetDefaultStateFlags(FactionEntry const* factionEntry) const;
+    static int8 FindBaseReputationIndex(FactionEntry const* factionEntry, uint32 raceMask, uint32 classMask);
     bool SetReputation(FactionEntry const* factionEntry, float standing, bool incremental, bool noSpillOver = false, Optional<ReputationRank> repMaxCap = { });
     void SetVisible(FactionState* faction);
     void SetAtWar(FactionState* faction, bool atWar) const;

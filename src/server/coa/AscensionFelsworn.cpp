@@ -1,6 +1,7 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 #include "AscensionFelsworn.h"
 #include "AscensionFelswornData.h"
+#include "AscensionSpecialization.h"
 #include "CellImpl.h"
 #include "Creature.h"
 #include "GridNotifiers.h"
@@ -29,7 +30,12 @@ std::mutex stateMutex;
 Player* Owner(Unit const* unit)
 {
     Player* player = unit ? const_cast<Unit*>(unit)->ToPlayer() : nullptr;
-    return player && player->getClass() == CLASS_DEMON_HUNTER ? player : nullptr;
+    return player && UsesAscensionClassMechanics(player, CLASS_DEMON_HUNTER) ? player : nullptr;
+}
+bool HasState(Player const* player)
+{
+    std::lock_guard<std::mutex> lock(stateMutex);
+    return states.count(player->GetGUID()) != 0;
 }
 FelswornState& State(Player* player)
 {
@@ -73,8 +79,9 @@ bool SpenderImpact(SpellInfo const* info)
     return Spender(info) ||
            (info && (info->Id == 520262 || info->Id == 572585 || info->Id == 803715 || info->Id == 712399));
 }
-bool ResistDebuff(Player* player, SpellInfo const* info)
+bool ResistDebuff(Player* player, Unit* caster, Spell const* spell)
 {
+    SpellInfo const* info = spell->GetSpellInfo();
     if (!Owner(player) || !player->IsAlive() || !player->IsFullHealth() || !player->HasAura(804613) ||
         player->HasAura(706818) || !info || info->IsPositive() || info->HasAttribute(SPELL_ATTR4_NO_CAST_LOG) ||
         (info->Dispel != DISPEL_MAGIC && info->Dispel != DISPEL_CURSE))
@@ -88,6 +95,9 @@ bool ResistDebuff(Player* player, SpellInfo const* info)
             aura = true;
         }
     if (!aura)
+        return false;
+    SpellMissInfo const roll = caster->SpellHitResult(player, spell, false);
+    if (roll != SPELL_MISS_MISS && roll != SPELL_MISS_RESIST)
         return false;
     Cast(player, player, 706818);
     return true;
@@ -337,7 +347,7 @@ class felsworn_player : public PlayerScript
     void OnPlayerLogin(Player* player) override
     {
         using namespace AscensionFelsworn;
-        if (!Owner(player))
+        if (!HasState(player))
             return;
         RefreshUnphased(player);
     }
@@ -347,14 +357,6 @@ class felsworn_player : public PlayerScript
         if (!Owner(player))
             return;
         auto& state = State(player);
-        if (state.rushSurgeMs)
-        {
-            if (player->IsAlive() && player->GetSpeedRate(MOVE_RUN) != state.rushSurgeRate)
-                player->SetSpeed(MOVE_RUN, state.rushSurgeRate, true);
-            state.rushSurgeMs = state.rushSurgeMs > diff ? state.rushSurgeMs - diff : 0;
-            if (!state.rushSurgeMs)
-                player->UpdateSpeed(MOVE_RUN, true);
-        }
         state.timers.Update(diff);
         state.scheduler.Update(diff);
         while (uint32 event = state.timers.ExecuteEvent())
@@ -394,7 +396,7 @@ class felsworn_player : public PlayerScript
     }
     void OnPlayerBeforeLogout(Player* player) override
     {
-        if (AscensionFelsworn::Owner(player))
+        if (AscensionFelsworn::HasState(player))
             AscensionFelsworn::SettleDebt(player);
     }
     void OnPlayerLogout(Player* player) override

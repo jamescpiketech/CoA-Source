@@ -11,6 +11,7 @@
 #include "AscensionWildcardStarterData.h"
 #include "Chat.h"
 #include "ClientDBC.h"
+#include "CoAEconomyLog.h"
 #include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
@@ -124,7 +125,7 @@ struct EntrySpells
     std::array<uint32, 6> Spells;
 };
 
-constexpr std::array<EntrySpells, 31> ENTRY_SPELLS = { {
+constexpr std::array<EntrySpells, 86> ENTRY_SPELLS = { {
     { 84864, { 986202, 986203 } },
     { 84865, { 986200, 986201 } },
     { 84866, { 92839, 92840 } },
@@ -151,6 +152,61 @@ constexpr std::array<EntrySpells, 31> ENTRY_SPELLS = { {
     { 939307, { 939327, 939347 } },
     { 939308, { 939328, 939348 } },
     { 939309, { 939329, 939349 } },
+    { 850068, { 939000 } },
+    { 939000, { 939020, 939040 } },
+    { 939001, { 939021, 939041 } },
+    { 939002, { 939022, 939042 } },
+    { 939003, { 939023, 939043 } },
+    { 939004, { 939024, 939044 } },
+    { 939005, { 939025, 939045 } },
+    { 939006, { 939026, 939046 } },
+    { 939007, { 939027, 939047 } },
+    { 939008, { 939028, 939048 } },
+    { 939009, { 939029, 939049 } },
+    { 850069, { 939060 } },
+    { 939060, { 939080, 939100 } },
+    { 939061, { 939081, 939101 } },
+    { 939062, { 939082, 939102 } },
+    { 939063, { 939083, 939103 } },
+    { 939064, { 939084, 939104 } },
+    { 939065, { 939085, 939105 } },
+    { 939066, { 939086, 939106 } },
+    { 939067, { 939087, 939107 } },
+    { 939068, { 939088, 939108 } },
+    { 939069, { 939089, 939109 } },
+    { 850070, { 939120 } },
+    { 939120, { 939140, 939160 } },
+    { 939121, { 939141, 939161 } },
+    { 939122, { 939142, 939162 } },
+    { 939123, { 939143, 939163 } },
+    { 939124, { 939144, 939164 } },
+    { 939125, { 939145, 939165 } },
+    { 939126, { 939146, 939166 } },
+    { 939127, { 939147, 939167 } },
+    { 939128, { 939148, 939168 } },
+    { 939129, { 939149, 939169 } },
+    { 850071, { 939180 } },
+    { 939180, { 939200, 939220 } },
+    { 939181, { 939201, 939221 } },
+    { 939182, { 939202, 939222 } },
+    { 939183, { 939203, 939223 } },
+    { 939184, { 939204, 939224 } },
+    { 939185, { 939205, 939225 } },
+    { 939186, { 939206, 939226 } },
+    { 939187, { 939207, 939227 } },
+    { 939188, { 939208, 939228 } },
+    { 939189, { 939209, 939229 } },
+    { 850072, { 939240 } },
+    { 939240, { 939260, 939280 } },
+    { 939241, { 939261, 939281 } },
+    { 939242, { 939262, 939282 } },
+    { 939243, { 939263, 939283 } },
+    { 939244, { 939264, 939284 } },
+    { 939245, { 939265, 939285 } },
+    { 939246, { 939266, 939286 } },
+    { 939247, { 939267, 939287 } },
+    { 939248, { 939268, 939288 } },
+    { 939249, { 939269, 939289 } },
     { 48263, { 56222 } },
     { 25780, { 277422 } },
     { 71, { 277421 } },
@@ -197,6 +253,7 @@ constexpr char ACTIVE_SPEC_SETTING[] = "core.wildcard.spec";
 constexpr char ACTION_BARS_SETTING[] = "core.wildcard.bars";
 constexpr char TRAINED_RANKS_SETTING[] = "core.wildcard.trainedranks";
 constexpr char REPURCHASE_SETTING[] = "core.wildcard.repurchase";
+constexpr std::array<uint32, 2> FORTUNE_CASES = { 1278048, 1278049 };
 constexpr std::array<uint32, 8> PRESTIGE_DELETED_ITEMS = { 1278048, 1278049, 98453, 98454, 98465, 98466, 1478051,
     1478052 };
 constexpr std::array<std::uint32_t, 7> SCHOOL_TAGS = { 17, 18, 19, 20, 21, 22, 126 };
@@ -685,23 +742,44 @@ void RememberTrainedRank(Player* player, uint32 spellId)
     player->UpdatePlayerSetting(TRAINED_RANKS_SETTING, free, spellId);
 }
 
+uint32 RankLevel(SpellInfo const* info)
+{
+    SpellEntry const* entry = sSpellStore.LookupEntry(info->Id);
+    uint32 const baseLevel = entry ? entry->BaseLevel : info->BaseLevel;
+    uint32 const spellLevel = entry ? entry->SpellLevel : info->SpellLevel;
+    return std::clamp<uint32>(baseLevel ? baseLevel : spellLevel, 1, 255);
+}
+
 void RestoreTrainedRanks(Player* player, uint32 firstSpellId)
 {
     PlayerSettingVector const* stored = player->FindPlayerSettings(TRAINED_RANKS_SETTING);
-    if (!stored)
+    if (!stored || !player->HasSpell(firstSpellId))
         return;
-    std::vector<uint32> remembered;
+    std::unordered_map<uint32, uint32> remembered;
     for (uint32 index = 0; index < stored->size(); ++index)
         if (uint32 const spellId = (*stored)[index].value)
             if (auto const root = Loaded.RankRoots.find(spellId); root != Loaded.RankRoots.end() && root->second == firstSpellId)
-            {
-                remembered.push_back(spellId);
-                player->UpdatePlayerSetting(TRAINED_RANKS_SETTING, index, 0);
-            }
+                remembered.emplace(spellId, index);
+    if (remembered.empty())
+        return;
     for (uint32 rankSpellId : Loaded.RankLadders.at(firstSpellId))
-        if (rankSpellId && std::find(remembered.begin(), remembered.end(), rankSpellId) != remembered.end() &&
-            !player->HasSpell(rankSpellId) && sSpellMgr->GetSpellInfo(rankSpellId))
+    {
+        SpellInfo const* info = rankSpellId && rankSpellId != firstSpellId ? sSpellMgr->GetSpellInfo(rankSpellId) : nullptr;
+        if (!info)
+            continue;
+        auto const slot = remembered.find(rankSpellId);
+        if (slot == remembered.end())
+        {
+            if (!player->HasSpell(rankSpellId))
+                return;
+            continue;
+        }
+        if (RankLevel(info) > player->GetLevel())
+            return;
+        player->UpdatePlayerSetting(TRAINED_RANKS_SETTING, slot->second, 0);
+        if (!player->HasSpell(rankSpellId))
             player->learnSpell(rankSpellId);
+    }
 }
 
 void AppendUInt32(std::vector<std::uint8_t>& out, std::uint32_t value)
@@ -870,11 +948,16 @@ std::string SpecSource(Player const* player, char const* source)
     return SpecSettingSource(source, ActiveSpec(player));
 }
 
-void Save(Player* player, std::vector<Slot> const& slots)
+void Save(Player* player, std::uint32_t spec, std::vector<Slot> const& slots)
 {
-    std::string const source = SpecSource(player, SLOTS_SETTING);
+    std::string const source = SpecSettingSource(SLOTS_SETTING, spec);
     for (std::size_t index = 0; index < slots.size(); ++index)
         player->UpdatePlayerSetting(source, uint32(index), Encode(slots[index]));
+}
+
+void Save(Player* player, std::vector<Slot> const& slots)
+{
+    Save(player, ActiveSpec(player), slots);
 }
 
 void SendKnownEntries(Player* player, std::vector<Slot> const& slots)
@@ -1219,12 +1302,12 @@ bool SpecializationUnlocked(Player const* player, uint32 spec)
     return spec < SPECIALIZATION_COUNT && (spec == 0 || player->HasSpell(SPECIALIZATION_SWAP_SPELLS[spec]));
 }
 
-bool GiveItems(Player* player, std::span<std::pair<uint32, uint32> const> items)
+bool GiveItems(Player* player, std::span<std::pair<uint32, uint32> const> items, CoAEconomyRow const* tag = nullptr)
 {
     std::vector<AscensionCacheRewards::Reward> rewards;
     for (auto const& [itemId, count] : items)
         rewards.push_back({ itemId, 0, 0, 0, count });
-    return AscensionCacheRewards::Deliver(player, rewards, nullptr);
+    return AscensionCacheRewards::Deliver(player, rewards, nullptr, tag);
 }
 
 char const* ClaimScrollRewards(Player* player, Request const& request)
@@ -1257,10 +1340,12 @@ char const* ClaimScrollRewards(Player* player, Request const& request)
     else
         for (auto const& [itemId, count] : EndgameScrollClaimRewards(spec))
             items.emplace_back(itemId, count * request.Count);
-    if (!GiveItems(player, items))
+    uint32 const cost = leveling ? 0 : EndgameScrollClaimsCost(claimed, request.Count);
+    CoAEconomyRow const tag = CoAEconomyLog::Tag(CoAEconomyEvent::Reward, CoAGrantSource::Wildcard,
+        cost ? RUNE_OF_ASCENSION_ITEM : 0, cost);
+    if (!GiveItems(player, items, &tag))
         return "COLLECT_SCROLL_OF_FORTUNE_REWARDS_UNKNOWN";
 
-    uint32 const cost = leveling ? 0 : EndgameScrollClaimsCost(claimed, request.Count);
     if (cost)
         player->DestroyItemCount(RUNE_OF_ASCENSION_ITEM, cost, true);
     player->UpdatePlayerSetting(source, track, claimed + request.Count);
@@ -1284,9 +1369,13 @@ char const* RepurchaseScrolls(Player* player, Scroll kind, uint32 count, bool go
         return result;
 
     std::array<std::pair<uint32, uint32>, 1> const items = { { { ScrollItem(spec, kind), count } } };
-    if (!GiveItems(player, items))
-        return "REPURCHASE_WILDCARD_ROLL_UNKNOWN";
     RepurchasePrice const& price = REPURCHASE_PRICES[kind];
+    CoAEconomyRow const tag = gold
+        ? CoAEconomyLog::Tag(CoAEconomyEvent::StoreBuy, CoAGrantSource::WildcardStore, 0, 0, -int64(price.Money * count))
+        : CoAEconomyLog::Tag(CoAEconomyEvent::StoreBuy, CoAGrantSource::WildcardStore, RUNE_OF_ASCENSION_ITEM,
+            price.Runes * count);
+    if (!GiveItems(player, items, &tag))
+        return "REPURCHASE_WILDCARD_ROLL_UNKNOWN";
     if (gold)
         player->ModifyMoney(-int32(price.Money * count));
     else
@@ -1327,7 +1416,8 @@ void DropCards(Player* killer, Creature* killed)
         if (std::optional<std::uint32_t> const item = RollCardDrop(Loaded, RandomBelowBound))
         {
             std::array<std::pair<uint32, uint32>, 1> const drop = { { { *item, 1 } } };
-            GiveItems(player, drop);
+            CoAEconomyRow const tag = CoAEconomyLog::Tag(CoAEconomyEvent::Reward, CoAGrantSource::Wildcard);
+            GiveItems(player, drop, &tag);
         }
     });
 }
@@ -1341,7 +1431,10 @@ void GrantBossMarks(Player* killer, Creature* killed)
     RewardKillers(killer, killed, [&runes](Player* player)
     {
         if (IsWildcardHero(player))
-            GiveItems(player, runes);
+        {
+            CoAEconomyRow const tag = CoAEconomyLog::Tag(CoAEconomyEvent::Reward, CoAGrantSource::Wildcard);
+            GiveItems(player, runes, &tag);
+        }
     });
 }
 
@@ -1440,6 +1533,7 @@ char const* RevealPendingCards(Player* player, std::vector<uint32> const& ids)
     }
     player->SendDirectMessage(&removed);
     player->SendDirectMessage(&collected);
+    CoAEconomyLog::GainScope scope(player, CoAEconomyLog::Tag(CoAEconomyEvent::Reward, CoAGrantSource::Wildcard));
     if (claim.Tickets)
         player->AddItem(DARKMOON_TICKET_ITEM, claim.Tickets);
     if (claim.GoldenTickets)
@@ -1460,7 +1554,9 @@ char const* PurchaseBoosterPacks(Player* player, uint32 count)
     uint32 const price = count * BOOSTER_PRICE;
     if (!player->HasEnoughMoney(price))
         return "PURCHASE_SEALED_CARD_BOOSTER_PACK_NO_MONEY";
-    if (!GiveItems(player, { { { BOOSTER_PACK_ITEMS[0], count }, { BOOSTER_PACK_ITEMS[1], count } } }))
+    CoAEconomyRow const tag = CoAEconomyLog::Tag(CoAEconomyEvent::StoreBuy, CoAGrantSource::WildcardStore, 0, 0,
+        -int64(price));
+    if (!GiveItems(player, { { { BOOSTER_PACK_ITEMS[0], count }, { BOOSTER_PACK_ITEMS[1], count } } }, &tag))
         return "PURCHASE_SEALED_CARD_BOOSTER_PACK_UNKNOWN";
 
     player->ModifyMoney(-int32(price));
@@ -2000,10 +2096,7 @@ std::vector<Trainer::Spell> RankTrainerRows(Player const* player)
                 Trainer::Spell row;
                 row.SpellId = info->Id;
                 row.ReqAbility[0] = previous;
-                SpellEntry const* entry = sSpellStore.LookupEntry(info->Id);
-                uint32 const baseLevel = entry ? entry->BaseLevel : info->BaseLevel;
-                uint32 const spellLevel = entry ? entry->SpellLevel : info->SpellLevel;
-                row.ReqLevel = uint8(std::clamp<uint32>(baseLevel ? baseLevel : spellLevel, 1, 255));
+                row.ReqLevel = uint8(RankLevel(info));
                 row.MoneyCost = TrainerPrice(info->Id, row.ReqLevel);
                 rows.push_back(row);
             }
@@ -2069,6 +2162,7 @@ void RevealCardItem(Player* player, uint32 item)
     WorldPacket collected(SMSG_SKILL_CARD_COLLECTED, 16);
     collected << uint32(1) << card << RankOf(Loaded, card) << uint8(1);
     player->SendDirectMessage(&collected);
+    CoAEconomyLog::GainScope scope(player, CoAEconomyLog::Tag(CoAEconomyEvent::Reward, CoAGrantSource::Wildcard));
     for (uint32 pack : bonusPacks)
         player->AddItem(pack, 1);
     LOG_INFO("coa", "Wildcard skill card item {} revealed card {} for {}", item, card, player->GetName());
@@ -2121,7 +2215,11 @@ char const* SellStoreCard(Player* player, StoreCard const& offer, uint32 count)
     }
     player->DestroyItemCount(offer.Token, offer.Price * count, true);
     if (Item* bought = player->StoreNewItem(destination, offer.Item, true))
+    {
         player->SendNewItem(bought, count, true, false);
+        CoAEconomyLog::Gained(player, CoAEconomyLog::Tag(CoAEconomyEvent::StoreBuy, CoAGrantSource::WildcardStore,
+            offer.Token, offer.Price * count), bought, count);
+    }
     LOG_INFO("coa", "Wildcard store card {} x {} bought by {} for {} x {}", offer.Item, count, player->GetName(),
         offer.Price * count, offer.Token);
     return "PURCHASE_CUSTOM_STORE_ITEM_OK";
@@ -2216,7 +2314,7 @@ public:
             PLAYERHOOK_ON_SEND_INITIAL_PACKETS_BEFORE_ADD_TO_MAP, PLAYERHOOK_ON_CREATURE_KILL,
             PLAYERHOOK_ON_CREATURE_KILLED_BY_PET, PLAYERHOOK_ON_LEARN_SPELL, PLAYERHOOK_ON_FORGOT_SPELL,
             PLAYERHOOK_ON_PLAYER_HAS_ACTIVE_POWER_TYPE, PLAYERHOOK_ON_PLAYER_IS_CLASS,
-            PLAYERHOOK_ON_BEFORE_GUARDIAN_INIT_STATS_FOR_LEVEL })
+            PLAYERHOOK_ON_BEFORE_GUARDIAN_INIT_STATS_FOR_LEVEL, PLAYERHOOK_ON_LEVEL_CHANGED })
     {
     }
 
@@ -2262,6 +2360,14 @@ public:
             GrantEntrySpells(player);
         if ((IsRealmHero(player) || IsWildcardHero(player)) && Loaded.RankLadders.contains(spellId))
             RestoreTrainedRanks(player, spellId);
+    }
+
+    void OnPlayerLevelChanged(Player* player, uint8) override
+    {
+        if (!IsRealmHero(player) && !IsWildcardHero(player))
+            return;
+        for (auto const& [firstSpellId, ladder] : Loaded.RankLadders)
+            RestoreTrainedRanks(player, firstSpellId);
     }
 
     void OnPlayerForgotSpell(Player* player, uint32 spellId) override
@@ -2391,6 +2497,37 @@ public:
         uint32 const redeemed = rest;
         player->DestroyItemCount(item, rest, true);
         SetScrolls(player, *token, ScrollCounts(player, token->Spec)[token->Kind] + RedeemAmount(redeem) * redeemed);
+        return false;
+    }
+};
+
+class AscensionWildcardFortuneCase final : public PlayerScript
+{
+public:
+    AscensionWildcardFortuneCase() : PlayerScript("AscensionWildcardFortuneCase", { PLAYERHOOK_ON_BEFORE_OPEN_ITEM }) { }
+
+    bool OnPlayerBeforeOpenItem(Player* player, Item* item) override
+    {
+        if (!item || std::find(FORTUNE_CASES.begin(), FORTUNE_CASES.end(), item->GetEntry()) == FORTUNE_CASES.end())
+            return true;
+
+        ObjectGuid const guid = item->GetGUID();
+        WorldSession* session = player->GetSession();
+        player->SendLoot(guid, LOOT_CORPSE);
+        uint8 const slots = uint8(item->loot.items.size());
+        for (uint8 slot = 0; slot < slots && player->GetLootGUID() == guid; ++slot)
+        {
+            WorldPacket take(CMSG_AUTOSTORE_LOOT_ITEM, 1);
+            take << slot;
+            session->HandleAutostoreLootItemOpcode(take);
+        }
+
+        if (player->GetLootGUID() == guid)
+        {
+            WorldPacket release(CMSG_LOOT_RELEASE, 8);
+            release << guid;
+            session->HandleLootReleaseOpcode(release);
+        }
         return false;
     }
 };
@@ -3544,6 +3681,160 @@ BuildChoice ApplyBuildUpload(Player* player, std::vector<AscensionCoATalentState
     return choice;
 }
 
+WildcardArchetypeResult ApplyArchetypeBuild(Player* player, std::uint32_t spec, std::uint32_t primaryStatEntry,
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> const& spells, std::string const& buildId)
+{
+    if (!player || (!IsWildcardHero(player) && player->getClass() != CLASS_HERO))
+        return { false, "NOT_WILDCARD_HERO", 0, 0 };
+
+    if (spec >= SPECIALIZATION_COUNT)
+        spec = ActiveSpec(player);
+
+    constexpr uint32 STRENGTH_ENTRY = 1149;
+    constexpr uint32 AGILITY_ENTRY = 1150;
+    constexpr uint32 INTELLECT_ENTRY = 1151;
+    constexpr uint32 SPIRIT_ENTRY = 1152;
+    constexpr std::array<uint32, 5> ENTRY_OF_STAT_INDEX = { STRENGTH_ENTRY, AGILITY_ENTRY, STRENGTH_ENTRY,
+        INTELLECT_ENTRY, SPIRIT_ENTRY };
+    if (primaryStatEntry < ENTRY_OF_STAT_INDEX.size())
+        primaryStatEntry = ENTRY_OF_STAT_INDEX[primaryStatEntry];
+    else if (!PrimaryStatSpell(primaryStatEntry))
+        primaryStatEntry = STRENGTH_ENTRY;
+
+    uint32 const currentStat = PrimaryStat(player, spec);
+    if (currentStat != primaryStatEntry)
+    {
+        if (uint32 const prevSpell = PrimaryStatSpell(currentStat))
+            player->removeSpell(prevSpell, SPEC_MASK_ALL, false);
+        if (uint32 const newSpell = PrimaryStatSpell(primaryStatEntry))
+            player->learnSpell(newSpell);
+        player->UpdatePlayerSetting(SpecSettingSource(PRIMARY_STAT_SETTING, spec), 0, primaryStatEntry);
+    }
+
+    std::unordered_map<uint32, uint32> const before = RankSpells(Slots(player, spec), currentStat);
+
+    std::vector<Slot> newSlots;
+    std::unordered_map<uint32, std::size_t> entryToSlotIndex;
+
+    uint8 const playerLevel = player->GetLevel();
+
+    for (auto const& [spellId, reqLevel] : spells)
+    {
+        if (!spellId || reqLevel > playerLevel)
+            continue;
+
+        uint32 rootSpell = spellId;
+        if (auto const rootItr = Loaded.RankRoots.find(spellId); rootItr != Loaded.RankRoots.end())
+            rootSpell = rootItr->second;
+
+        Entry const* matchedEntry = nullptr;
+        uint32 matchedRank = 1;
+
+        for (Entry const& entry : Loaded.Entries)
+        {
+            if (entry.EntryId == spellId)
+            {
+                matchedEntry = &entry;
+                matchedRank = 1;
+                break;
+            }
+            for (std::size_t r = 0; r < entry.RankSpells.size(); ++r)
+            {
+                if (entry.RankSpells[r] == spellId || entry.RankSpells[r] == rootSpell)
+                {
+                    matchedEntry = &entry;
+                    matchedRank = uint32(r + 1);
+                    break;
+                }
+            }
+            if (matchedEntry)
+                break;
+        }
+
+        if (!matchedEntry)
+            continue;
+
+        if (matchedEntry->MinLevel > playerLevel)
+            continue;
+
+        if (!matchedEntry->Talent && !matchedEntry->RankSpells.empty())
+        {
+            uint32 highestValidRank = 0;
+            for (std::size_t r = 0; r < matchedEntry->RankSpells.size(); ++r)
+            {
+                if (SpellInfo const* sInfo = sSpellMgr->GetSpellInfo(matchedEntry->RankSpells[r]))
+                {
+                    uint32 const reqLevel = std::max(sInfo->SpellLevel, sInfo->BaseLevel);
+                    if (reqLevel <= playerLevel)
+                        highestValidRank = uint32(r + 1);
+                }
+            }
+            if (highestValidRank == 0)
+                continue;
+            matchedRank = highestValidRank;
+        }
+
+        auto const existing = entryToSlotIndex.find(matchedEntry->EntryId);
+        if (existing == entryToSlotIndex.end())
+        {
+            entryToSlotIndex[matchedEntry->EntryId] = newSlots.size();
+            newSlots.push_back(Slot{ matchedEntry->EntryId, true, matchedRank, matchedEntry->Talent });
+        }
+        else
+        {
+            if (matchedRank > newSlots[existing->second].Rank)
+                newSlots[existing->second].Rank = matchedRank;
+        }
+    }
+
+    if (newSlots.empty())
+        return { false, "NO_VALID_SPELLS", 0, primaryStatEntry };
+
+    ClearSetting(player, SpecSettingSource(SLOTS_SETTING, spec));
+    Save(player, spec, newSlots);
+
+    std::unordered_map<uint32, uint32> const after = RankSpells(newSlots, primaryStatEntry);
+
+    std::unordered_set<uint32> released;
+    for (auto const& [entryId, spellId] : before)
+    {
+        auto const kept = after.find(entryId);
+        if (kept != after.end() && kept->second == spellId)
+            continue;
+        std::vector<uint32> const ranks = RankSpellsOf(entryId);
+        released.insert(ranks.begin(), ranks.end());
+        released.insert(spellId);
+    }
+    for (uint32 spellId : released)
+        player->removeSpell(spellId, SPEC_MASK_ALL, false);
+
+    uint32 appliedCount = 0;
+    for (auto const& [entryId, spellId] : after)
+    {
+        if (!player->HasSpell(spellId))
+            player->learnSpell(spellId);
+        ++appliedCount;
+    }
+
+    SendKnownEntries(player, newSlots);
+
+    if (!buildId.empty())
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_COA_BUILD_CREATOR_ACTIVE);
+        stmt->SetData(0, player->GetGUID().GetCounter());
+        stmt->SetData(1, uint8(spec));
+        stmt->SetData(2, buildId);
+        stmt->SetData(3, 1);
+        stmt->SetData(4, 0);
+        CharacterDatabase.Execute(stmt);
+    }
+
+    LOG_INFO("coa", "Wildcard: applied archetype build '{}' (spec {}, primaryStat {}) to {} - {} slots, {} spells",
+        buildId, spec, primaryStatEntry, player->GetName(), newSlots.size(), appliedCount);
+
+    return { true, "APPLY_ARCHETYPE_OK", appliedCount, primaryStatEntry };
+}
+
 void DraftBuild(Player* player, StarterPick const& pickStarters, std::uint32_t starterDraws)
 {
     std::vector<Slot> const slots = Slots(player);
@@ -3612,6 +3903,7 @@ void AddAscensionWildcardScripts()
     new AscensionWildcard::AscensionWildcardPlayer();
     new AscensionWildcard::AscensionWildcardItemSpells();
     new AscensionWildcard::AscensionWildcardItems();
+    new AscensionWildcard::AscensionWildcardFortuneCase();
     new AscensionWildcard::AscensionWildcardSpecializationCache();
     new AscensionWildcard::AscensionWildcardPeteArr();
     new AscensionWildcard::AscensionWildcardPeteArrSale();

@@ -1,6 +1,7 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 
 #include "AscensionRangerDamage.h"
+#include "AscensionSpecialization.h"
 #include "Log.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -85,7 +86,7 @@ class spell_ascension_ranger_rusty_shiv : public AuraScript
     bool Load() override
     {
         Unit* caster = GetCaster();
-        return caster && caster->IsPlayer() && caster->ToPlayer()->getClass() == CLASS_RANGER;
+        return caster && caster->IsPlayer() && UsesAscensionClassMechanics(caster->ToPlayer(), CLASS_RANGER);
     }
 
     void CalculateAmount(AuraEffect const*, int32& amount, bool& canBeRecalculated)
@@ -136,7 +137,7 @@ class spell_ascension_ranger_rusty_shiv : public AuraScript
         Unit* caster = GetCaster();
         Unit* target = GetTarget();
         int32 amount = effect->GetAmount();
-        if (!caster || !caster->IsPlayer() || caster->ToPlayer()->getClass() != CLASS_RANGER ||
+        if (!caster || !caster->IsPlayer() || !UsesAscensionClassMechanics(caster->ToPlayer(), CLASS_RANGER) ||
             !caster->IsAlive() || !caster->IsInWorld() || !target->IsAlive() || !target->IsInWorld() ||
             caster->GetMap() != target->GetMap() || !caster->ToPlayer()->GetSession() ||
             caster->ToPlayer()->GetSession()->PlayerLogout() || amount <= 0)
@@ -175,7 +176,7 @@ class spell_ascension_ranger_rusty_shiv_damage : public SpellScript
 
     bool Load() override
     {
-        return GetCaster()->IsPlayer() && GetCaster()->ToPlayer()->getClass() == CLASS_RANGER &&
+        return GetCaster()->IsPlayer() && UsesAscensionClassMechanics(GetCaster()->ToPlayer(), CLASS_RANGER) &&
             GetSpell()->IsTriggered();
     }
 
@@ -228,12 +229,16 @@ void ApplyAscensionRangerDamageContracts(SpellInfo* spellInfo)
     if (spellInfo->Effects[EFFECT_0].IsAura(SPELL_AURA_DUMMY) &&
         spellInfo->Effects[EFFECT_0].TriggerSpell == SPELL_RANGER_RUSTY_SHIV_DAMAGE &&
         effect.IsAura(SPELL_AURA_SCHOOL_ABSORB) && effect.BasePoints == 0 &&
-        effect.DieSides == 1 && effect.MiscValue == SPELL_SCHOOL_MASK_ALL && effect.MiscValueB == 10)
+        effect.DieSides == 1 && effect.MiscValue == SPELL_SCHOOL_MASK_ALL &&
+        (effect.MiscValueB == 10 || effect.MiscValueB == 20))
     {
         effect.ApplyAuraName = SPELL_AURA_DUMMY;
         effect.BasePoints = -1;
         effect.MiscValueB = 20;
     }
+
+    if (effect.IsAura(SPELL_AURA_DUMMY) && effect.MiscValueB == 20)
+        spellInfo->AttributesEx3 |= SPELL_ATTR3_DOT_STACKING_RULE;
 
     if (IsRustyShivContract(spellInfo))
         spellInfo->AttributesEx &= ~SPELL_ATTR1_ALLOW_WHILE_STEALTHED;

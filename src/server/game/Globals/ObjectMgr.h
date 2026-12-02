@@ -820,6 +820,10 @@ public:
     void GetPlayerClassLevelInfo(uint32 class_, uint8 level, PlayerClassLevelInfo* info) const;
 
     [[nodiscard]] PlayerInfo const* GetPlayerInfo(uint32 race, uint32 class_) const;
+    // CoA: the vanilla race (1-11) whose start zone this race spawns in, same side preferred; the race itself for 1-11; 0 = none.
+    // Drives getRaceMask() (quests, items, skills) and the starting reputation (ReputationMgr).
+    [[nodiscard]] uint8 GetHomeRace(uint8 race) const { return _homeRace[race]; }
+    void LoadHomeRaces();
 
     void GetPlayerLevelInfo(uint32 race, uint32 class_, uint8 level, PlayerLevelInfo* info) const;
 
@@ -845,6 +849,11 @@ public:
         return nullptr;
     }
     [[nodiscard]] CreatureQuestItemMap const* GetCreatureQuestItemMap() const { return &_creatureQuestItemStore; }
+    [[nodiscard]] QuestTargetRespawn GetQuestTargetRespawn(uint32 entry) const
+    {
+        auto itr = _questTargetRespawnStore.find(entry);
+        return itr != _questTargetRespawnStore.end() ? itr->second : QuestTargetRespawn::None;
+    }
 
     [[nodiscard]] Quest const* GetQuestTemplate(uint32 quest_id) const
     {
@@ -1058,6 +1067,7 @@ public:
     void CheckCreatureMovement(char const* table, uint64 id, CreatureMovementData& creatureMovement);
     void LoadGameObjectQuestItems();
     void LoadCreatureQuestItems();
+    void LoadQuestTargetRespawns();
     void LoadTempSummons();
     void LoadGameObjectSummons();
     void LoadSpawnGroupTemplates();
@@ -1650,8 +1660,10 @@ private:
     PlayerClassInfo* _playerClassInfo[MAX_CLASSES];
 
     void BuildPlayerLevelInfo(uint8 race, uint8 class_, uint8 level, PlayerLevelInfo* plinfo) const;
+    void LoadAscensionRaceClassStats();
 
     std::vector<std::vector<PlayerInfo*>> _playerInfo;
+    std::array<uint8, 256> _homeRace{};
 
     typedef std::vector<uint32> PlayerXPperLevel;       // [level]
     PlayerXPperLevel _playerXPperLevel;
@@ -1687,6 +1699,7 @@ private:
     GameObjectAddonContainer _gameObjectAddonStore;
     GameObjectQuestItemMap _gameObjectQuestItemStore;
     CreatureQuestItemMap _creatureQuestItemStore;
+    std::unordered_map<uint32, QuestTargetRespawn> _questTargetRespawnStore;
     EquipmentInfoContainer _equipmentInfoStore;
     LinkedRespawnContainer _linkedRespawnStore;
     CreatureLocaleContainer _creatureLocaleStore;

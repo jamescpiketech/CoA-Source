@@ -4,6 +4,7 @@
 
 #include "AscensionCacheRewards.h"
 #include "AscensionSpecLoot.h"
+#include "CoAEconomyLog.h"
 #include "Containers.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
@@ -22,6 +23,8 @@
 #include "UnitScript.h"
 #include "WorldScript.h"
 #include <algorithm>
+#include <array>
+#include <iterator>
 #include <limits>
 #include <unordered_set>
 #include <vector>
@@ -32,20 +35,39 @@ namespace
     constexpr uint32 DungeonSpoils = 2021814;
     constexpr uint32 DungeonSpoilsHeroic = 1202039;
     constexpr uint32 DungeonSpoilsMythic = 1027965;
-    constexpr uint32 SpoilsLevelWindow = 2;
+    constexpr std::array<uint32, 10> BattlegroundSpoils = { 1175636, 1175637, 1175638, 1175639, 1175640,
+        1675636, 1675637, 1675638, 1675639, 1675640 };
+    constexpr uint32 SpoilsLevelWindow = 3;
 
     std::unordered_set<uint32> MarkBosses;
 
-    bool IsHeroicOrMythicVanillaDungeon(Map const* map)
+    bool IsHeroicVanillaDungeon(Map const* map)
     {
         return map && map->IsNonRaidDungeon() && DungeonHealth::IsVanillaDungeon(map->GetId()) &&
-            (map->GetSpawnMode() == 1 || map->GetSpawnMode() == 2);
+            map->GetSpawnMode() == 1;
     }
 
     bool PlayerCanWear(Player const* player, ItemTemplate const* item)
     {
         return player->CanUseItem(item) == EQUIP_ERR_OK &&
             (!item->GetSkill() || player->GetSkillValue(item->GetSkill()));
+    }
+
+    uint32 BestArmorClass(Player const* player)
+    {
+        if (player->HasSkill(SKILL_PLATE_MAIL))
+            return ITEM_SUBCLASS_ARMOR_PLATE;
+        if (player->HasSkill(SKILL_MAIL))
+            return ITEM_SUBCLASS_ARMOR_MAIL;
+        if (player->HasSkill(SKILL_LEATHER))
+            return ITEM_SUBCLASS_ARMOR_LEATHER;
+        return ITEM_SUBCLASS_ARMOR_CLOTH;
+    }
+
+    bool IsLowerArmorClass(ItemTemplate const* item, uint32 bestArmorClass)
+    {
+        return item->Class == ITEM_CLASS_ARMOR && item->InventoryType != INVTYPE_CLOAK &&
+            item->SubClass >= ITEM_SUBCLASS_ARMOR_CLOTH && item->SubClass < bestArmorClass;
     }
 
     bool AlreadyDropped(Loot const& loot, LootStoreItem const* entry)
@@ -87,9 +109,61 @@ namespace
             {
                 return sObjectMgr->GetItemTemplate(entry->itemid)->RequiredLevel + SpoilsLevelWindow < bestLevel;
             });
-        return AscensionSpecLoot::PreferSpecialization(player, spoils, [](LootStoreItem const* entry)
+
+        if (wearableOnly)
         {
-            return sObjectMgr->GetItemTemplate(entry->itemid);
+            uint32 const bestArmorClass = BestArmorClass(player);
+            std::vector<LootStoreItem*> bestArmor;
+            std::copy_if(spoils.begin(), spoils.end(), std::back_inserter(bestArmor),
+                [bestArmorClass](LootStoreItem const* entry)
+            {
+                return !IsLowerArmorClass(sObjectMgr->GetItemTemplate(entry->itemid), bestArmorClass);
+            });
+            if (!bestArmor.empty())
+                spoils = std::move(bestArmor);
+        }
+        return spoils;
+    }
+
+    bool IsMainStat(uint32 stat)
+    {
+        return stat == ITEM_MOD_STRENGTH || stat == ITEM_MOD_AGILITY || stat == ITEM_MOD_INTELLECT;
+    }
+
+    uint32 SpecMainStat(Player const* player)
+    {
+        for (uint32 stat : AscensionSpecLoot::ActivePrimaryStats(player))
+            if (IsMainStat(stat))
+                return stat;
+        return 0;
+    }
+
+    double SpoilsWeight(uint32 specMainStat, ItemTemplate const* item)
+    {
+        if (!specMainStat)
+            return 1.0;
+        int32 own = 0;
+        int32 biggest = 0;
+        for (auto const& [type, value] : AscensionSpecLoot::TemplateStats(item))
+        {
+            if (!IsMainStat(type) || value <= 0)
+                continue;
+            if (type == specMainStat)
+                own += value;
+            biggest = std::max(biggest, value);
+        }
+        if (!own)
+            return 1.0;
+        return own >= biggest ? 3.0 : 2.0;
+    }
+
+    LootStoreItem* PickSpoils(Player const* player, std::vector<LootStoreItem*> const& spoils)
+    {
+        uint32 const specMainStat = SpecMainStat(player);
+        return *Acore::Containers::SelectRandomWeightedContainerElement(spoils,
+            [specMainStat](LootStoreItem const* entry)
+        {
+            return SpoilsWeight(specMainStat, sObjectMgr->GetItemTemplate(entry->itemid));
         });
     }
 
@@ -107,9 +181,17 @@ namespace
 
     void OpenDungeonSpoils(Player* player, Item* item)
     {
-        player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
-        if (!player->IsAlive() || player->IsInCombat())
+        if (!player->IsAlive())
+        {
+            player->SendEquipError(EQUIP_ERR_YOU_ARE_DEAD, item, nullptr);
             return;
+        }
+        if (player->IsInCombat())
+        {
+            player->SendEquipError(EQUIP_ERR_NOT_IN_COMBAT, item, nullptr);
+            return;
+        }
+        player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
 
         Loot loot;
         loot.containerGUID = item->GetGUID();
@@ -175,19 +257,25 @@ public:
         if (!container || !IsSpoilsBag(container->GetEntry()))
             return true;
 
-        bool const levelScaled = container->GetEntry() == DungeonSpoils;
+        bool const levelScaled = container->GetEntry() == DungeonSpoils || IsBattlegroundSpoils(container->GetEntry());
         std::vector<LootStoreItem*> spoils = SpoilsFor(player, entries, loot, levelScaled, true);
         if (spoils.empty())
             spoils = SpoilsFor(player, entries, loot, levelScaled, false);
         if (!spoils.empty())
-            loot.AddItem(*Acore::Containers::SelectRandomContainerElement(spoils));
+            loot.AddItem(*PickSpoils(player, spoils));
         return false;
     }
 
 private:
     static bool IsSpoilsBag(uint32 entry)
     {
-        return entry == DungeonSpoils || entry == DungeonSpoilsHeroic || entry == DungeonSpoilsMythic;
+        return entry == DungeonSpoils || entry == DungeonSpoilsHeroic || entry == DungeonSpoilsMythic ||
+            IsBattlegroundSpoils(entry);
+    }
+
+    static bool IsBattlegroundSpoils(uint32 entry)
+    {
+        return std::ranges::find(BattlegroundSpoils, entry) != BattlegroundSpoils.end();
     }
 };
 
@@ -207,8 +295,10 @@ public:
             return;
         map->DoForAllPlayers([reward](Player* player)
         {
-            if (reward != DungeonSpoils || !InDungeonFinderGroup(player))
-                player->AddItem(reward, 1);
+            if (reward == DungeonSpoils && InDungeonFinderGroup(player))
+                return;
+            CoAEconomyLog::GainScope scope(player, CoAEconomyLog::Tag(CoAEconomyEvent::Reward, CoAGrantSource::DungeonBoss));
+            player->AddItem(reward, 1);
         });
     }
 
@@ -220,7 +310,6 @@ private:
             case 0:
                 return DungeonSpoils;
             case 1:
-            case 2:
                 return MarkOfTriumph;
             default:
                 return 0;
@@ -243,7 +332,7 @@ public:
                 MarkBosses.insert(result->Fetch()[0].Get<uint32>());
             } while (result->NextRow());
         }
-        LOG_INFO("server.loading", ">> Loaded {} CoA dungeon bosses that give a Mark of Triumph on Heroic and Mythic", MarkBosses.size());
+        LOG_INFO("server.loading", ">> Loaded {} CoA dungeon bosses that give a Mark of Triumph on Heroic", MarkBosses.size());
     }
 };
 
@@ -255,10 +344,11 @@ public:
     void OnUnitDeath(Unit* unit, Unit*) override
     {
         Creature const* boss = unit ? unit->ToCreature() : nullptr;
-        if (!boss || !MarkBosses.count(boss->GetEntry()) || !IsHeroicOrMythicVanillaDungeon(boss->GetMap()))
+        if (!boss || !MarkBosses.count(boss->GetEntry()) || !IsHeroicVanillaDungeon(boss->GetMap()))
             return;
         boss->GetMap()->DoForAllPlayers([](Player* player)
         {
+            CoAEconomyLog::GainScope scope(player, CoAEconomyLog::Tag(CoAEconomyEvent::Reward, CoAGrantSource::DungeonBoss));
             player->AddItem(MarkOfTriumph, 1);
         });
     }

@@ -1,4 +1,5 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
+#include "AscensionSpecialization.h"
 #include "Creature.h"
 #include "DBCStores.h"
 #include "Map.h"
@@ -40,8 +41,10 @@ struct npc_ascension_power_sphere : ScriptedAI
     void MoveInLineOfSight(Unit*) override { }
     void EnterEvadeMode(EvadeReason) override { }
 
-    void IsSummonedBy(WorldObject*) override
+    void IsSummonedBy(WorldObject* summoner) override
     {
+        if (Unit* owner = summoner ? summoner->ToUnit() : nullptr)
+            me->SetFaction(owner->GetFaction());
         me->SetReactState(REACT_PASSIVE);
         me->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
     }
@@ -52,7 +55,7 @@ struct npc_ascension_power_sphere : ScriptedAI
             return;
         targetGuid = guid;
         if (Unit* target = ObjectAccessor::GetUnit(*me, targetGuid))
-            me->GetMotionMaster()->MoveChase(target, 0.0f);
+            me->GetMotionMaster()->MoveFollow(target, 0.0f, 0.0f, MOTION_SLOT_ACTIVE, false, false);
     }
 
     void UpdateAI(uint32 diff) override
@@ -67,7 +70,8 @@ struct npc_ascension_power_sphere : ScriptedAI
         timer = 100;
         Player* owner = me->GetCharmerOrOwnerPlayerOrPlayerItself();
         Unit* target = ObjectAccessor::GetUnit(*me, targetGuid);
-        if (!owner || owner->getClass() != CLASS_STORMBRINGER || !owner->IsAlive() || !owner->IsInWorld() ||
+        if (!owner || !UsesAscensionClassMechanics(owner, CLASS_STORMBRINGER) || !owner->IsAlive() ||
+            !owner->IsInWorld() ||
             !owner->HasAura(SPELL_SPHERES_OF_POWER) || owner->GetMap() != me->GetMap() || !owner->InSamePhase(me) ||
             !target || !target->IsAlive() || !target->IsInWorld() || target->GetMap() != me->GetMap() ||
             !me->InSamePhase(target) || !owner->IsValidAttackTarget(target))
@@ -90,7 +94,7 @@ struct npc_ascension_power_sphere : ScriptedAI
             SpellCastTargets targets;
             targets.SetUnitTarget(target);
             targets.SetDst(*target);
-            owner->CastSpell(targets, info, &values, TRIGGERED_FULL_MASK);
+            me->CastSpell(targets, info, &values, TRIGGERED_FULL_MASK, nullptr, nullptr, owner->GetGUID());
         }
         me->DespawnOrUnsummon();
     }
@@ -117,7 +121,7 @@ public:
     {
         Player* owner = spell->GetCaster()->ToPlayer();
         SpellInfo const* info = spell->GetSpellInfo();
-        if (!owner || owner->getClass() != CLASS_STORMBRINGER || info->SpellFamilyName != 22 ||
+        if (!owner || !UsesAscensionClassMechanics(owner, CLASS_STORMBRINGER) || info->SpellFamilyName != 22 ||
             !owner->HasAura(SPELL_SPHERES_OF_POWER) || !target || !target->IsAlive() ||
             !owner->IsValidAttackTarget(target) || miss != SPELL_MISS_NONE || info->Id == SPELL_POWER_SPHERE)
             return;

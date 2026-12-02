@@ -1,18 +1,20 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 #include "AscensionPooledVitality.h"
+#include "AscensionSpecialization.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Random.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
-#include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
+#include "ThreatManager.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <list>
 #include <unordered_map>
@@ -24,11 +26,13 @@ enum BloodmageSecondarySpells : uint32
 {
     SPELL_SACRIFICIAL_RITE = 800785,
     SPELL_SACRIFICIAL_RITE_HEALING = 800786,
+    SPELL_CURSED_BLOOD = 573250,
+    SPELL_CURSED_BLOOD_DAMAGE = 806163,
     SPELL_VEINBURST = 504260,
     SPELL_REAVE = 800490,
-    SPELL_REAVE_BLEED = 802883,
+    SPELL_REAVE_BLEED = 805612,
     SPELL_REAVE_EXECUTE = 802884,
-    SPELL_REAVE_BACK = 805612,
+    SPELL_REAVE_BACK = 802883,
     SPELL_HEMOBURST = 572855,
     SPELL_HEMOTURGY = 572856,
     SPELL_CURSED_FORM = 562720,
@@ -36,6 +40,7 @@ enum BloodmageSecondarySpells : uint32
     SPELL_VAMPYRS_KISS = 504275,
     SPELL_VAMPYRS_KISS_COPY = 504785,
     SPELL_BLACK_HEART = 680731,
+    SPELL_BLACK_HEART_ENERGIZE = 681031,
     SPELL_NIGHT_HUNTER = 704659,
     SPELL_BLOOD_FEAST_RESTORE = 706608,
     SPELL_ROTCLAW = 804197,
@@ -66,7 +71,19 @@ enum BloodmageSecondarySpells : uint32
     SPELL_RUNNING_WILD = 800175,
     SPELL_RUNNING_WILD_JOURNEYMAN = 520575,
     SPELL_BITE_WOUND = 706654,
-    SPELL_BITE_WOUND_PERCENT = 532612
+    SPELL_BITE_WOUND_PERCENT = 532612,
+    SPELL_CALL_OF_THE_DARKWING = 801958,
+    SPELL_MONSTROUS_HOWL = 804811,
+    SPELL_BLOODSORES_DEBUFF = 805592,
+    SPELL_BLOOD_LORD_R1 = 704636,
+    SPELL_BLOOD_LORD_R2 = 707866,
+    SPELL_SANGUINE_RUPTURE_DAMAGE = 800775,
+    SPELL_WRETCHED = 504284,
+    SPELL_FESTERING_MAW = 706683,
+    SPELL_FESTERING_MAW_CDR = 706718,
+    SPELL_SHADOW_STRENGTH = 801960,
+    SPELL_SHADOW_STRENGTH_DAMAGE = 536277,
+    SPELL_BLOOD_CRAVING = 800780
 };
 
 constexpr uint32 TORTURE_MINIMUM_THIRST_STACKS = 9;
@@ -86,7 +103,7 @@ class spell_ascension_bloodmage_bloodfang_bite : public SpellScript
 
     bool Load() override
     {
-        return GetCaster()->IsPlayer() && GetCaster()->getClass() == CLASS_SON_OF_ARUGAL;
+        return UsesAscensionClassMechanics(GetCaster()->ToPlayer(), CLASS_SON_OF_ARUGAL);
     }
 
     void ApplyWound()
@@ -109,14 +126,14 @@ class aura_ascension_bloodmage_bite_wound : public AuraScript
     bool Validate(SpellInfo const* info) override
     {
         return info->Id == SPELL_BITE_WOUND && info->Effects[EFFECT_0].IsAura(SPELL_AURA_DUMMY) &&
-            ValidateSpellInfo({SPELL_BITE_WOUND_PERCENT});
+            ValidateSpellInfo({SPELL_BITE_WOUND_PERCENT, SPELL_FESTERING_MAW, SPELL_FESTERING_MAW_CDR});
     }
 
     bool Check(ProcEventInfo& event)
     {
         Unit* caster = GetCaster();
         DamageInfo const* damage = event.GetDamageInfo();
-        return caster && caster->IsPlayer() && caster->getClass() == CLASS_SON_OF_ARUGAL &&
+        return caster && UsesAscensionClassMechanics(caster->ToPlayer(), CLASS_SON_OF_ARUGAL) &&
             caster->IsAlive() && caster->IsInWorld() && event.GetActor() == caster && damage &&
             damage->GetVictim() == GetTarget() && damage->GetDamage() &&
             (event.GetTypeMask() & (PROC_FLAG_TAKEN_MELEE_AUTO_ATTACK | PROC_FLAG_TAKEN_RANGED_AUTO_ATTACK));
@@ -134,6 +151,8 @@ class aura_ascension_bloodmage_bite_wound : public AuraScript
             heal = caster->SpellHealingBonusTaken(caster, GetSpellInfo(), heal, HEAL);
             HealInfo healing(caster, caster, heal, GetSpellInfo(), GetSpellInfo()->GetSchoolMask());
             caster->HealBySpell(healing);
+            if (caster->HasAura(SPELL_FESTERING_MAW))
+                caster->CastSpell(caster, SPELL_FESTERING_MAW_CDR, true);
         }
     }
 
@@ -162,7 +181,8 @@ class aura_ascension_bloodmage_sacrificial_rite : public AuraScript
             return;
 
         Player* player = GetTarget()->ToPlayer();
-        if (!player || player->getClass() != CLASS_SON_OF_ARUGAL || !player->IsAlive() || !player->IsInWorld())
+        if (!player || !UsesAscensionClassMechanics(player, CLASS_SON_OF_ARUGAL) || !player->IsAlive() ||
+            !player->IsInWorld())
             return;
 
         player->CastSpell(player, SPELL_SACRIFICIAL_RITE_HEALING, TRIGGERED_FULL_MASK);
@@ -172,6 +192,41 @@ class aura_ascension_bloodmage_sacrificial_rite : public AuraScript
     {
         AfterEffectRemove += AuraEffectRemoveFn(aura_ascension_bloodmage_sacrificial_rite::GrantHealing,
             EFFECT_0, SPELL_AURA_MOD_MELEE_RANGED_HASTE, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+class aura_ascension_bloodmage_sacrificial_rite_cursed_blood : public AuraScript
+{
+    PrepareAuraScript(aura_ascension_bloodmage_sacrificial_rite_cursed_blood);
+
+    bool Validate(SpellInfo const* info) override
+    {
+        return info && info->Id == SPELL_CURSED_BLOOD &&
+            info->Effects[EFFECT_1].IsAura(SPELL_AURA_PROC_TRIGGER_SPELL) &&
+            ValidateSpellInfo({SPELL_CURSED_BLOOD_DAMAGE});
+    }
+
+    bool Check(ProcEventInfo& event)
+    {
+        Unit* victim = GetTarget();
+        Unit* caster = GetCaster();
+        return victim && caster && victim != caster && victim->IsAlive() && caster->IsAlive() &&
+            event.GetActor() == victim;
+    }
+
+    void TriggerDamage(AuraEffect const*, ProcEventInfo&)
+    {
+        PreventDefaultAction();
+        if (Unit* caster = GetCaster())
+            if (Unit* victim = GetTarget(); victim && caster->IsAlive() && victim->IsAlive())
+                caster->CastSpell(victim, SPELL_CURSED_BLOOD_DAMAGE, true);
+    }
+
+    void Register() override
+    {
+        DoCheckProc += AuraCheckProcFn(aura_ascension_bloodmage_sacrificial_rite_cursed_blood::Check);
+        OnEffectProc += AuraEffectProcFn(aura_ascension_bloodmage_sacrificial_rite_cursed_blood::TriggerDamage,
+            EFFECT_1, SPELL_AURA_PROC_TRIGGER_SPELL);
     }
 };
 
@@ -201,7 +256,7 @@ bool IsBloodmoonBlast(uint32 id)
 Player* Bloodmage(Spell* spell)
 {
     Player* player = spell->GetCaster()->ToPlayer();
-    return player && player->getClass() == CLASS_SON_OF_ARUGAL &&
+    return player && UsesAscensionClassMechanics(player, CLASS_SON_OF_ARUGAL) &&
         spell->GetSpellInfo()->SpellFamilyName == 26 ? player : nullptr;
 }
 
@@ -217,8 +272,30 @@ class bloodmage_secondary_casts : public AllSpellScript
 {
 public:
     bloodmage_secondary_casts() : AllSpellScript("bloodmage_secondary_casts",
-        {ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_CALCULATED_TARGET, ALLSPELLHOOK_ON_CRIT_CHANCE,
-            ALLSPELLHOOK_ON_HIT_RESULT, ALLSPELLHOOK_ON_SUCCESSFUL_INTERRUPT}) { }
+        {ALLSPELLHOOK_ON_BEFORE_EFFECTS, ALLSPELLHOOK_ON_CAST, ALLSPELLHOOK_ON_CALCULATED_TARGET,
+            ALLSPELLHOOK_ON_CRIT_CHANCE, ALLSPELLHOOK_ON_HIT_RESULT, ALLSPELLHOOK_ON_SUCCESSFUL_INTERRUPT,
+            ALLSPELLHOOK_ON_GLOBAL_COOLDOWN}) { }
+
+    void OnSpellBeforeEffects(Spell* spell, Unit*, SpellInfo const* info) override
+    {
+        Player* player = Bloodmage(spell);
+        if (!player || spell->IsTriggered() || info->StartRecoveryTime != 1500)
+            return;
+        if (AuraEffect const* howl = player->GetAuraEffect(SPELL_MONSTROUS_HOWL, EFFECT_0, player->GetGUID()))
+            if (howl->IsAffectedOnSpell(info))
+            {
+                int32 overriddenGcd = CalculatePct(int32(info->StartRecoveryTime), 100 + howl->GetAmount());
+                spell->SetScriptValue(SPELL_MONSTROUS_HOWL, uint64(std::max(overriddenGcd, 0)));
+            }
+    }
+
+    void OnSpellGlobalCooldown(Spell* spell, int32& duration) override
+    {
+        if (!Bloodmage(spell))
+            return;
+        if (uint64 saved = spell->GetScriptValue(SPELL_MONSTROUS_HOWL))
+            duration = std::min(duration, int32(saved));
+    }
 
     void OnSpellSuccessfulInterrupt(Spell* spell, Unit*) override
     {
@@ -240,6 +317,11 @@ public:
             player->CastSpell(player, SPELL_DARK_ESSENCE_HEAL, true);
         if (IsBloodmoonBlast(info->Id))
             player->CastSpell(player, SPELL_BLOOD_RITUALS_HEAL, true);
+        if (RankOf(info->Id, SPELL_VAMPYRS_KISS) && player->HasAura(SPELL_BLACK_HEART))
+            player->CastSpell(player, SPELL_BLACK_HEART_ENERGIZE, true);
+        if (player->HasAura(SPELL_SHADOW_STRENGTH) && info->Id != SPELL_BLOOD_CRAVING &&
+            (info->SpellFamilyFlags[2] & (128u | 2048u | 131072u)))
+            player->CastSpell(player, SPELL_SHADOW_STRENGTH_DAMAGE, true);
         if (!player->HasAura(SPELL_NIGHT_HUNTER))
             return;
         if (RankOf(info->Id, SPELL_VEINBURST))
@@ -310,9 +392,26 @@ public:
     void OnSpellHitResult(Spell* spell, Unit* target, uint8 miss, uint32 damage, uint32, bool) override
     {
         Player* player = Bloodmage(spell);
-        if (!player || spell->IsTriggered() || !target || miss != SPELL_MISS_NONE)
+        if (!player || !target || miss != SPELL_MISS_NONE)
             return;
-        uint32 id = spell->GetSpellInfo()->Id;
+        SpellInfo const* info = spell->GetSpellInfo();
+        if (info->SpellFamilyName == 26 &&
+            (info->Id == SPELL_SANGUINE_RUPTURE_DAMAGE || (info->SpellFamilyFlags[1] & 0x2000)))
+        {
+            if (Aura* sore = target->GetAura(SPELL_BLOODSORES_DEBUFF, player->GetGUID()))
+            {
+                int32 keepChance = 0;
+                if (AuraEffect const* lord = player->GetAuraEffect(SPELL_BLOOD_LORD_R2, EFFECT_0))
+                    keepChance = std::abs(lord->GetAmount());
+                else if (AuraEffect const* lord = player->GetAuraEffect(SPELL_BLOOD_LORD_R1, EFFECT_0))
+                    keepChance = std::abs(lord->GetAmount());
+                if (!keepChance || !roll_chance_i(keepChance))
+                    sore->Remove();
+            }
+        }
+        if (spell->IsTriggered())
+            return;
+        uint32 id = info->Id;
         if (target == player && (id == SPELL_CURSED_FORM || id == SPELL_ACCURSED_FORM))
             player->RemoveAurasDueToSpell(SPELL_HEMOTURGY);
         if (target == player || player->IsFriendlyTo(target))
@@ -343,6 +442,7 @@ public:
             player->RemoveAurasDueToSpell(SPELL_BLOOD_THIRST);
             player->RemoveAurasDueToSpell(SPELL_INSATIABLE);
             player->RemoveAurasDueToSpell(SPELL_INSATIABLE_STACK);
+            player->RemoveAurasDueToSpell(SPELL_WRETCHED);
             if (extendTransgression)
                 player->CastSpell(player, SPELL_TORTURE_DURATION, true);
         }
@@ -394,14 +494,11 @@ public:
         }
         for (ObjectGuid const& guid : owners)
             if (Unit* unit = ObjectAccessor::GetUnit(*target, guid))
-                if (Player* player = unit->ToPlayer(); player && player->getClass() == CLASS_SON_OF_ARUGAL &&
+                if (Player* player = unit->ToPlayer();
+                    player && UsesAscensionClassMechanics(player, CLASS_SON_OF_ARUGAL) &&
                     player->IsAlive() && player->IsInWorld() && player->InSamePhase(target) && target->IsAlive() &&
                     player->IsValidAttackTarget(target))
-                {
                     CopyDamage(player, target, SPELL_VAMPYRS_KISS_COPY, damage / 4);
-                    if (player->HasAura(SPELL_BLACK_HEART))
-                        player->ModifyPower(POWER_RAGE, int32(player->GetMaxPower(POWER_RAGE)) / 5);
-                }
     }
 };
 
@@ -415,6 +512,8 @@ public:
     {
         if (!info || info->SpellFamilyName != 26)
             return;
+        if (info->Id == SPELL_REAVE || (info->Id >= 802463 && info->Id <= 802469))
+            info->AscensionFlatAfterWeaponPercent = true;
         if (info->Id == SPELL_REAVE_BLEED || info->Id == SPELL_REAVE_EXECUTE || info->Id == SPELL_REAVE_BACK ||
             info->Id == SPELL_VAMPYRS_KISS_COPY)
         {
@@ -424,9 +523,18 @@ public:
             info->AscensionInheritsResolvedAmount = true;
             info->Effects[EFFECT_0].BonusMultiplier = 0.0f;
         }
+        if (info->Id == SPELL_CURSED_BLOOD)
+        {
+            info->Effects[EFFECT_1].TargetA = SpellImplicitTargetInfo(TARGET_UNIT_TARGET_ENEMY);
+            info->AttributesCu |= SPELL_ATTR0_CU_NEGATIVE_EFF1;
+        }
+        if (info->Id == SPELL_CURSED_BLOOD_DAMAGE)
+            info->Effects[EFFECT_0].TargetA = SpellImplicitTargetInfo(TARGET_UNIT_TARGET_ENEMY);
         if (info->Id == SPELL_THIRST_FOR_BLOOD &&
             info->Effects[EFFECT_0].ApplyAuraName == SPELL_AURA_DUMMY && info->Effects[EFFECT_0].Amplitude)
             info->Effects[EFFECT_0].ApplyAuraName = SPELL_AURA_PERIODIC_DUMMY;
+        if (info->Id == SPELL_ACCURSED_FORM)
+            info->AuraInterruptFlags |= AURA_INTERRUPT_FLAG_MOUNT;
     }
 };
 
@@ -439,7 +547,7 @@ class aura_ascension_bloodmage_thirst_for_blood : public AuraScript
     void Evaluate(AuraEffect const*)
     {
         Player* player = GetTarget() ? GetTarget()->ToPlayer() : nullptr;
-        if (!player || player->getClass() != CLASS_SON_OF_ARUGAL || !player->IsAlive())
+        if (!player || !UsesAscensionClassMechanics(player, CLASS_SON_OF_ARUGAL) || !player->IsAlive())
             return;
         Aura const* thirst = player->GetAura(SPELL_BLOOD_THIRST);
         uint32 stacks = thirst ? thirst->GetStackAmount() : 0;
@@ -533,7 +641,8 @@ class spell_ascension_blood_feast_drain : public SpellScript
     {
         Player* player = GetCaster()->ToPlayer();
         Unit* corpse = GetHitUnit();
-        if (player && player->getClass() == CLASS_SON_OF_ARUGAL && player->IsAlive() && !player->IsInCombat() &&
+        if (player && UsesAscensionClassMechanics(player, CLASS_SON_OF_ARUGAL) && player->IsAlive() &&
+            !player->IsInCombat() &&
             corpse && !corpse->IsAlive() && corpse != player && !player->IsFriendlyTo(corpse))
             player->CastSpell(player, SPELL_BLOOD_FEAST_RESTORE, true);
     }
@@ -585,7 +694,7 @@ class aura_ascension_waves_of_blood : public AuraScript
     {
         Unit* player = GetTarget();
         DamageInfo const* damage = event.GetDamageInfo();
-        return player->IsPlayer() && player->getClass() == CLASS_SON_OF_ARUGAL && player->IsAlive() &&
+        return UsesAscensionClassMechanics(player->ToPlayer(), CLASS_SON_OF_ARUGAL) && player->IsAlive() &&
             player->IsInWorld() && event.GetActor() == player && damage && damage->GetDamage();
     }
 
@@ -749,21 +858,28 @@ class spell_ascension_bloodmage_excision : public SpellScript
 
 void SyncRunningWildJourneyman(Player* player)
 {
-    bool const runningWild = player->HasSpell(SPELL_RUNNING_WILD);
+    bool const wanted = player->HasSpell(SPELL_RUNNING_WILD) &&
+        player->GetBaseSkillValue(SKILL_RIDING) >= RIDING_SKILL_JOURNEYMAN;
     bool const journeyman = player->HasSpell(SPELL_RUNNING_WILD_JOURNEYMAN);
-    if (runningWild && !journeyman)
+    if (wanted && !journeyman)
         player->learnSpell(SPELL_RUNNING_WILD_JOURNEYMAN);
-    else if (!runningWild && journeyman)
+    else if (!wanted && journeyman)
         player->removeSpell(SPELL_RUNNING_WILD_JOURNEYMAN, SPEC_MASK_ALL, false);
+
+    if (AuraEffect* speed = player->GetAuraEffect(SPELL_RUNNING_WILD, EFFECT_0))
+        speed->RecalculateAmount();
 }
 
 class bloodmage_running_wild_journeyman : public PlayerScript
 {
 public:
     bloodmage_running_wild_journeyman() : PlayerScript("bloodmage_running_wild_journeyman",
-        {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LEARN_SPELL, PLAYERHOOK_ON_FORGOT_SPELL}) { }
+        {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LEARN_SPELL, PLAYERHOOK_ON_FORGOT_SPELL, PLAYERHOOK_ON_SET_SKILL,
+        PLAYERHOOK_ON_MAP_CHANGED}) { }
 
     void OnPlayerLogin(Player* player) override { SyncRunningWildJourneyman(player); }
+
+    void OnPlayerMapChanged(Player* player) override { SyncRunningWildJourneyman(player); }
 
     void OnPlayerLearnSpell(Player* player, uint32 spell) override
     {
@@ -775,6 +891,50 @@ public:
     {
         if (spell == SPELL_RUNNING_WILD)
             SyncRunningWildJourneyman(player);
+    }
+
+    void OnPlayerSetSkill(Player* player, uint32 skill, uint32, uint32, uint32, uint32) override
+    {
+        if (skill == SKILL_RIDING && player->IsInWorld())
+            SyncRunningWildJourneyman(player);
+    }
+};
+
+constexpr uint32 RunningWildTransformKit = 14140;
+
+class bloodmage_running_wild_transform_visual : public UnitScript
+{
+public:
+    bloodmage_running_wild_transform_visual() : UnitScript("bloodmage_running_wild_transform_visual", true,
+        {UNITHOOK_ON_AURA_APPLY}) { }
+
+    void OnAuraApply(Unit* unit, Aura* aura) override
+    {
+        if (aura->GetId() == SPELL_RUNNING_WILD)
+            unit->SendPlaySpellVisual(RunningWildTransformKit);
+    }
+};
+
+constexpr std::array<uint32, 3> BattlegroundFlagAuras = {23333, 23335, 34976};
+
+class bloodmage_running_wild_flag_carrier : public UnitScript
+{
+public:
+    bloodmage_running_wild_flag_carrier() : UnitScript("bloodmage_running_wild_flag_carrier", true,
+        {UNITHOOK_ON_AURA_APPLY}) { }
+
+    void OnAuraApply(Unit* unit, Aura* aura) override
+    {
+        if (!unit->IsPlayer())
+            return;
+        if (aura->GetId() == SPELL_RUNNING_WILD)
+        {
+            for (uint32 flag : BattlegroundFlagAuras)
+                unit->RemoveAurasDueToSpell(flag);
+        }
+        else if (std::find(BattlegroundFlagAuras.begin(), BattlegroundFlagAuras.end(), aura->GetId()) !=
+            BattlegroundFlagAuras.end())
+            unit->RemoveAurasDueToSpell(SPELL_RUNNING_WILD);
     }
 };
 
@@ -848,9 +1008,44 @@ class aura_ascension_bloodmage_shadow_colony : public AuraScript
         return target && target->IsPlayer();
     }
 
+    void CallTheDarkwing(AuraEffect const* aurEff, ProcEventInfo& eventInfo)
+    {
+        PreventDefaultAction();
+
+        Unit* ally = GetTarget();
+        Unit* enemy = eventInfo.GetActor();
+        if (!ally || !enemy)
+            return;
+
+        ally->CastSpell(enemy, SPELL_CALL_OF_THE_DARKWING, TRIGGERED_FULL_MASK, nullptr, aurEff, ally->GetGUID());
+        RedirectThreat(aurEff, ally, enemy);
+    }
+
+    void RedirectThreat(AuraEffect const* aurEff, Unit* ally, Unit* enemy)
+    {
+        Unit* bloodmage = ObjectAccessor::GetUnit(*ally, aurEff->GetCasterGUID());
+        if (!bloodmage || bloodmage == ally || !bloodmage->IsAlive() || !enemy->IsValidAttackTarget(bloodmage))
+            return;
+
+        if (ally->GetHealthPct() >= bloodmage->GetHealthPct())
+            return;
+
+        float threat = float(bloodmage->GetLevel()) * 10.0f;
+        float const allyThreat = enemy->GetThreatMgr().GetThreat(ally);
+        if (allyThreat > 0.0f)
+        {
+            enemy->GetThreatMgr().ModifyThreatByPercent(ally, -50);
+            threat += allyThreat * 0.5f;
+        }
+
+        enemy->GetThreatMgr().AddThreat(bloodmage, threat, GetSpellInfo(), true, true);
+    }
+
     void Register() override
     {
         DoCheckAreaTarget += AuraCheckAreaTargetFn(aura_ascension_bloodmage_shadow_colony::Check);
+        OnEffectProc += AuraEffectProcFn(aura_ascension_bloodmage_shadow_colony::CallTheDarkwing, EFFECT_0,
+            SPELL_AURA_PROC_TRIGGER_SPELL);
     }
 };
 }
@@ -863,6 +1058,7 @@ void AddSC_AscensionBloodmageSecondary()
     RegisterSpellScript(spell_ascension_bloodmage_bloodfang_bite);
     RegisterSpellScript(aura_ascension_bloodmage_bite_wound);
     RegisterSpellScript(aura_ascension_bloodmage_sacrificial_rite);
+    RegisterSpellScript(aura_ascension_bloodmage_sacrificial_rite_cursed_blood);
     new bloodmage_secondary_casts();
     new bloodmage_kiss_periodic();
     new bloodmage_secondary_contracts();
@@ -877,4 +1073,6 @@ void AddSC_AscensionBloodmageSecondary()
     RegisterSpellScript(aura_ascension_bloodmage_hemal_excision);
     RegisterSpellScript(spell_ascension_bloodmage_excision);
     new bloodmage_running_wild_journeyman();
+    new bloodmage_running_wild_transform_visual();
+    new bloodmage_running_wild_flag_carrier();
 }

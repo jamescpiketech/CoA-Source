@@ -7,6 +7,7 @@
 #include "AscensionClassMechanics26To32.h"
 #include "AscensionRangerDamage.h"
 #include "AscensionRangerTalents.h"
+#include "AscensionSpecialization.h"
 #include "AscensionWitchHunterTonics.h"
 #include "AscensionWitchHunterFlames.h"
 #include "AscensionWitchHunterScaling.h"
@@ -36,6 +37,7 @@
 #include "AscensionRunemasterZenith.h"
 #include "AscensionTemplarLibrams.h"
 #include "AscensionHealingStatSelectors.h"
+#include "AscensionNightmareDamageTaken.h"
 #include "AscensionHeroWarrior.h"
 #include "AscensionGuardianResources.h"
 #include "AscensionSpellProgressionData.h"
@@ -47,6 +49,8 @@
 #include "AscensionWarcraftRebornDruid.h"
 #include "AscensionWarcraftRebornHunter.h"
 #include "AscensionWarcraftRebornMage.h"
+#include "AscensionWarcraftRebornShaman.h"
+#include "AscensionDummyFixes.h"
 #include "AscensionWarcraftRebornPaladin.h"
 #include "AscensionWarcraftRebornPriest.h"
 #include "AscensionWarcraftRebornRogue.h"
@@ -98,6 +102,7 @@ constexpr uint32 SPELL_GUARDIAN_REPRISAL = 800316;
 constexpr uint32 SPELL_GUARDIAN_REPRISAL_READY = 504885;
 constexpr uint32 SPELL_GUARDIAN_CENTURION_SWORD_ATTACKS = 807967;
 constexpr uint8 GUARDIAN_CENTURION_SWORD_EVENT = 16;
+constexpr uint8 GUARDIAN_CENTURION_POLEARM_EVENT = 22;
 constexpr uint32 SPELL_GUARDIAN_CENTURION_AXE_EFFECTS = 542238;
 constexpr uint32 SPELL_GUARDIAN_CENTURION_MACE_EFFECTS = 542265;
 constexpr uint32 SPELL_GUARDIAN_RAISE_SHIELD = 500168;
@@ -178,6 +183,7 @@ constexpr uint32 SPELL_RANGER_HUNTING_QUIVER = 800262;
 constexpr uint32 SPELL_RANGER_SKIRMISHERS_QUIVER = 801069;
 constexpr uint32 SPELL_RANGER_SEARING_QUIVER_DAMAGE = 681109;
 constexpr uint32 SPELL_RANGER_POISON_QUIVER_DAMAGE = 500104;
+constexpr uint32 SPELL_RANGER_QUICK_WITTED_STAB = 704314;
 constexpr uint32 SPELL_RANGER_BOUNTY_HUNTER = 803114;
 constexpr uint32 SPELL_RANGER_BOUNTY_HUNTER_DEBUFF = 560722;
 constexpr uint32 SPELL_RANGER_RUSTY_SHIV_DAMAGE = 681459;
@@ -460,7 +466,7 @@ bool IsRangerToxicDart(uint32 spellId)
 
 void ApplyRangerEludeExitEffects(Player* player, bool removedByDeath)
 {
-    if (!player || player->getClass() != CLASS_RANGER || removedByDeath || !player->IsAlive() ||
+    if (!player || !UsesAscensionClassMechanics(player, CLASS_RANGER) || removedByDeath || !player->IsAlive() ||
         !player->IsInWorld() || !player->GetSession() || player->GetSession()->PlayerLogout() ||
         player->HasAura(SPELL_RANGER_ELUDE) || !player->HasAura(SPELL_RANGER_ELUSIVE_CHARACTER))
         return;
@@ -470,7 +476,7 @@ void ApplyRangerEludeExitEffects(Player* player, bool removedByDeath)
 
 void RefreshRangerEludePenalty(Player* player)
 {
-    if (!player || player->getClass() != CLASS_RANGER)
+    if (!player || !UsesAscensionClassMechanics(player, CLASS_RANGER))
         return;
 
     AuraEffect* penalty = player->GetAuraEffect(SPELL_RANGER_ELUDE_SPEED_PENALTY, EFFECT_2);
@@ -964,6 +970,10 @@ void HandleRangerAdvantageSpent(Player* player, uint8 amount)
                     SPELL_RANGER_SNIPERS_FOCUS_ENERGIZE, true);
     }
 
+}
+
+void HandleRangerMaximumPower(Player* player, uint8 amount)
+{
     if (amount == 5 && player->HasAura(SPELL_RANGER_MAXIMUM_POWER) &&
         player->HasAura(SPELL_RANGER_SKIRMISH))
     {
@@ -1112,6 +1122,22 @@ void ApplyAscensionClassMechanics(SpellInfo* spellInfo)
     ApplyAscensionWarcraftRebornMageContracts(spellInfo);
     ApplyAscensionWarcraftRebornWarlockContracts(spellInfo);
     ApplyAscensionWarcraftRebornDruidContracts(spellInfo);
+    ApplyAscensionWarcraftRebornShamanContracts(spellInfo);
+    ApplyAscensionDummyFixDeathKnightContracts(spellInfo);
+    ApplyAscensionDummyFixDruidContracts(spellInfo);
+    ApplyAscensionDummyFixGenericContracts(spellInfo);
+    ApplyAscensionDummyFixHunterContracts(spellInfo);
+    ApplyAscensionDummyFixMageContracts(spellInfo);
+    ApplyAscensionDummyFixPaladinContracts(spellInfo);
+    ApplyAscensionDummyFixPriestContracts(spellInfo);
+    ApplyAscensionDummyFixRogueContracts(spellInfo);
+    ApplyAscensionDummyFixShamanContracts(spellInfo);
+    ApplyAscensionDummyFixWarlockContracts(spellInfo);
+    ApplyAscensionDummyFixWarriorContracts(spellInfo);
+    ApplyAscensionDummySystemMeleeContracts(spellInfo);
+    ApplyAscensionDummySystemCasterContracts(spellInfo);
+    ApplyAscensionDummySystemTimeContracts(spellInfo);
+    ApplyAscensionDummySystemHealingContracts(spellInfo);
     ApplyAscensionHeroHunterContracts(spellInfo);
     ApplyAscensionHeroRogueContracts(spellInfo); ApplyAscensionHeroPriestContracts(spellInfo); ApplyAscensionHeroWarlockContracts(spellInfo); ApplyAscensionHeroPaladinContracts(spellInfo);
     ApplyTinkerScrapResourceContract(spellInfo);
@@ -1150,6 +1176,7 @@ void ApplyAscensionClassMechanics(SpellInfo* spellInfo)
     ApplyAscensionRunemasterZenithContracts(spellInfo);
     ApplyAscensionTemplarLibramContracts(spellInfo);
     ApplyAscensionHealingStatSelectorContracts(spellInfo);
+    ApplyAscensionNightmareDamageTakenContracts(spellInfo);
     ApplyAdditionalTargetContracts(spellInfo);
     ApplyRangerOffensiveSpellContracts(spellInfo);
     ApplyRangerForestDwellerContract(spellInfo);
@@ -1207,10 +1234,20 @@ void ApplyAscensionClassMechanics(SpellInfo* spellInfo)
         }
     }
 
+    if (spellInfo->Id == 704624 || spellInfo->Id == 707867)
+    {
+        if (spellInfo->SpellFamilyName == uint32(CLASS_SON_OF_ARUGAL) + 6)
+        {
+            spellInfo->Stances = 0;
+            spellInfo->Attributes &= ~SPELL_ATTR0_NOT_SHAPESHIFTED;
+        }
+    }
+
     spellInfo->IsDeprecatedForPlayers =
         HasDeprecatedWord(spellInfo->SpellName[0]) || HasDeprecatedWord(spellInfo->Rank[0]);
     ApplyClientSpellCharges(spellInfo);
     AscensionTinker::ApplyBeaconChargePool(spellInfo);
+    AscensionTinker::ApplyReplenishmentFieldAura(spellInfo);
 
     if (IsCustomClassFamily(spellInfo->SpellFamilyName))
         spellInfo->EquippedItemInventoryTypeMask = int32(RepairedRangedInventoryMask(spellInfo->EquippedItemClass,
@@ -1219,7 +1256,7 @@ void ApplyAscensionClassMechanics(SpellInfo* spellInfo)
 
 void SynchronizeAscensionClassMechanics(Player* player)
 {
-    if (!player || !IsAscensionClass(player->getClass()))
+    if (!player || (!IsAscensionClass(player->getClass()) && !UsesAnyAscensionClassMechanics(player)))
         return;
 
     std::vector<uint32> obsolete;
@@ -1232,7 +1269,7 @@ void SynchronizeAscensionClassMechanics(Player* player)
     for (uint32 spellId : obsolete)
         player->removeSpell(spellId, SPEC_MASK_ALL, false);
 
-    if (player->getClass() == CLASS_GUARDIAN)
+    if (UsesAscensionClassMechanics(player, CLASS_GUARDIAN))
     {
         if (player->HasAura(SPELL_GUARDIAN_TOWER_FORMATION))
             ApplyGuardianFormation(player, SPELL_GUARDIAN_TOWER_FORMATION);
@@ -1243,7 +1280,7 @@ void SynchronizeAscensionClassMechanics(Player* player)
         else
             RemoveGuardianFormationHelpers(player);
     }
-    else if (player->getClass() == CLASS_RANGER)
+    if (UsesAscensionClassMechanics(player, CLASS_RANGER))
     {
         SynchronizeRangerQuiver(player);
         if (player->HasAura(SPELL_RANGER_ELUDE))
@@ -1270,7 +1307,7 @@ void PrepareAscensionClassMechanicsCast(Spell* spell)
         return;
 
     Player* player = spell->GetCaster()->ToPlayer();
-    if (!player || player->getClass() != CLASS_GUARDIAN ||
+    if (!player || !UsesAscensionClassMechanics(player, CLASS_GUARDIAN) ||
         !IsGuardianCenturionStrike(spell->GetSpellInfo()->Id))
         return;
 
@@ -1292,18 +1329,65 @@ void HandleAscensionClassMechanicsCalculatedTarget(Spell* spell, Player* player,
 
     HandleAscensionClassMechanics12To17CalculatedTarget(spell, player, target,
         targetInfo);
+}
 
-    if (player->getClass() == CLASS_GUARDIAN &&
-        IsGuardianCenturionStrike(spell->GetSpellInfo()->Id) &&
-        GetMainHandWeaponSubclass(player) == ITEM_SUBCLASS_WEAPON_POLEARM)
+static void HandleGuardianSpellHit(Spell* spell, Player* player, Unit* target, uint32 spellId,
+    std::uint32_t damage, bool critical)
+{
+    if (IsGuardianCenturionStrike(spellId) &&
+        IsSwordSubclass(GetMainHandWeaponSubclass(player)) &&
+        target == spell->GetOriginalTarget() &&
+        spell->TryMarkScriptEventHandled(GUARDIAN_CENTURION_SWORD_EVENT))
     {
-        Unit* primary = spell->GetOriginalTarget();
-        if (!primary || targetInfo.targetGUID != primary->GetGUID())
-            return;
+        player->CastSpell(player,
+            SPELL_GUARDIAN_CENTURION_SWORD_ATTACKS, true);
+    }
 
-        targetInfo.damage *= 2;
-        targetInfo.damageBeforeTakenMods *= 2;
+    if (IsGuardianCenturionStrike(spellId) && damage &&
+        GetMainHandWeaponSubclass(player) == ITEM_SUBCLASS_WEAPON_POLEARM &&
+        target == spell->GetOriginalTarget() &&
+        spell->TryMarkScriptEventHandled(GUARDIAN_CENTURION_POLEARM_EVENT))
+    {
+        SpellInfo const* centurion = spell->GetSpellInfo();
+        uint32 const struck = Unit::DealDamage(player, target, damage,
+            nullptr, SPELL_DIRECT_DAMAGE, centurion->GetSchoolMask(),
+            centurion, false);
+        player->SendSpellNonMeleeDamageLog(target, centurion, struck,
+            centurion->GetSchoolMask(), 0, 0, true, 0, critical);
+    }
+
+    if (!damage)
         return;
+
+    if (IsGuardianRam(spellId))
+    {
+        if (player->HasAura(SPELL_GUARDIAN_NO_ESCAPE) &&
+            target->HasRootAura())
+        {
+            player->CastSpell(player, SPELL_GUARDIAN_NO_ESCAPE_RESET,
+                true);
+        }
+        if (critical && player->HasAura(SPELL_GUARDIAN_PLATE_BUSTER))
+            player->CastSpell(player, SPELL_GUARDIAN_PLATE_BUSTER_RESET,
+                true);
+        if (player->HasAura(SPELL_GUARDIAN_SHOW_OF_FORCE))
+            player->CastSpell(target, SPELL_GUARDIAN_SHOW_OF_FORCE_DISPEL,
+                true);
+        TryGuardianKingsGuardReset(player);
+    }
+    else if (IsGuardianPulverize(spellId))
+        TryGuardianKingsGuardReset(player);
+    else if (IsGuardianHammerOfJustice(spellId) &&
+        player->HasAura(SPELL_GUARDIAN_ORDER_IN_THE_COURT))
+    {
+        player->CastSpell(target,
+            SPELL_GUARDIAN_ORDER_IN_THE_COURT_DEBUFF, true);
+    }
+    else if (IsGuardianSpearThrow(spellId) &&
+        player->HasAura(SPELL_GUARDIAN_PINNED_DOWN))
+    {
+        player->CastSpell(target, SPELL_GUARDIAN_PINNED_DOWN_REFRESH,
+            true);
     }
 }
 
@@ -1325,66 +1409,24 @@ void HandleAscensionClassMechanicsHit(Spell* spell, Player* player,
         return;
 
     uint32 spellId = spell->GetSpellInfo()->Id;
-    if (player->getClass() == CLASS_RANGER)
+    bool usesRangerMechanics = UsesAscensionClassMechanics(player, CLASS_RANGER);
+    if (usesRangerMechanics)
+    {
         HandleRangerBountyHunterHit(player, target, spellId, damage);
+        if (spellId == SPELL_RANGER_QUICK_WITTED_STAB && spell->IsTriggered())
+            HandleRangerQuiverHit(player, target, spell->GetSpellInfo(), damage);
+    }
 
     if (spell->IsTriggered())
         return;
 
-    if (player->getClass() == CLASS_GUARDIAN)
-    {
-        if (IsGuardianCenturionStrike(spellId) &&
-            IsSwordSubclass(GetMainHandWeaponSubclass(player)) &&
-            target == spell->GetOriginalTarget() &&
-            spell->TryMarkScriptEventHandled(GUARDIAN_CENTURION_SWORD_EVENT))
-        {
-            player->CastSpell(player,
-                SPELL_GUARDIAN_CENTURION_SWORD_ATTACKS, true);
-        }
+    if (UsesAscensionClassMechanics(player, CLASS_GUARDIAN))
+        HandleGuardianSpellHit(spell, player, target, spellId, damage, critical);
 
-        if (!damage)
-            return;
-
-        if (IsGuardianRam(spellId))
-        {
-            if (player->HasAura(SPELL_GUARDIAN_NO_ESCAPE) &&
-                target->HasRootAura())
-            {
-                player->CastSpell(player, SPELL_GUARDIAN_NO_ESCAPE_RESET,
-                    true);
-            }
-            if (critical && player->HasAura(SPELL_GUARDIAN_PLATE_BUSTER))
-                player->CastSpell(player, SPELL_GUARDIAN_PLATE_BUSTER_RESET,
-                    true);
-            if (player->HasAura(SPELL_GUARDIAN_SHOW_OF_FORCE))
-                player->CastSpell(target, SPELL_GUARDIAN_SHOW_OF_FORCE_DISPEL,
-                    true);
-            TryGuardianKingsGuardReset(player);
-        }
-        else if (IsGuardianPulverize(spellId))
-            TryGuardianKingsGuardReset(player);
-        else if (IsGuardianHammerOfJustice(spellId) &&
-            player->HasAura(SPELL_GUARDIAN_ORDER_IN_THE_COURT))
-        {
-            player->CastSpell(target,
-                SPELL_GUARDIAN_ORDER_IN_THE_COURT_DEBUFF, true);
-        }
-        else if (IsGuardianSpearThrow(spellId) &&
-            player->HasAura(SPELL_GUARDIAN_PINNED_DOWN))
-        {
-            player->CastSpell(target, SPELL_GUARDIAN_PINNED_DOWN_REFRESH,
-                true);
-        }
-        return;
-    }
-
-    if (player->getClass() == CLASS_CULTIST && IsCultistTwilightShieldtoss(spellId))
-    {
+    if (UsesAscensionClassMechanics(player, CLASS_CULTIST) && IsCultistTwilightShieldtoss(spellId))
         player->CastSpell(target, SPELL_CULTIST_TWILIGHT_SHIELDTOSS_SLOW, true);
-        return;
-    }
 
-    if (player->getClass() != CLASS_RANGER)
+    if (!usesRangerMechanics)
         return;
 
     HandleRangerQuiverHit(player, target, spell->GetSpellInfo(), damage);
@@ -1394,52 +1436,8 @@ void HandleAscensionClassMechanicsHit(Spell* spell, Player* player,
         AddRangerAdvantage(player, 1);
 }
 
-void HandleAscensionClassMechanicsCast(Spell* spell)
+static void HandleGuardianSpellCast(Player* player, SpellInfo const* info)
 {
-    HandleAscensionGuardianResourceCast(spell);
-    HandleAscensionBarbarianCast(spell);
-    if (!spell || spell->IsTriggered())
-        return;
-    Player* player = spell->GetCaster()->ToPlayer();
-    if (!player)
-        return;
-
-    SpellInfo const* info = spell->GetSpellInfo();
-    if (player->getClass() == CLASS_WARLOCK && info->Id == 217364 &&
-        !player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND))
-    {
-        if (Unit* target = spell->GetOriginalTarget())
-            player->CastSpell(target, 281295, true);
-    }
-    if (player->getClass() == CLASS_RANGER)
-        HandleRangerAdvantageCast(spell, player);
-
-    if (player->getClass() == CLASS_RANGER &&
-        info->CasterAuraSpell == SPELL_RANGER_ADVANTAGE)
-    {
-        if (!DidRangerAdvantageConsumerSucceed(spell, player))
-            return;
-
-        HandleAscensionRangerStonemason(spell, player);
-        HandleAscensionRangerPhoenixPlumes(spell, player);
-
-        float consumeChance = 100.0f;
-        player->ApplySpellMod(SPELL_RANGER_ADVANTAGE_DECREMENT_PASSIVE,
-            SPELLMOD_CHANCE_OF_SUCCESS, consumeChance, spell);
-        if (roll_chance_f(consumeChance))
-        {
-            uint8 spent = 0;
-            if (Aura const* advantage = player->GetAura(SPELL_RANGER_ADVANTAGE))
-                spent = advantage->GetStackAmount();
-            player->CastSpell(player, SPELL_RANGER_ADVANTAGE_DECREMENT, true);
-            HandleRangerAdvantageSpent(player, spent);
-        }
-        return;
-    }
-
-    if (player->getClass() != CLASS_GUARDIAN)
-        return;
-
     uint32 firstRank = sSpellMgr->GetFirstSpellInChain(info->Id);
     if (firstRank == 800316)
     {
@@ -1521,9 +1519,58 @@ void HandleAscensionClassMechanicsCast(Spell* spell)
         RemoveGuardianCenturionWeaponEffects(player);
 }
 
+void HandleAscensionClassMechanicsCast(Spell* spell)
+{
+    HandleAscensionGuardianResourceCast(spell);
+    HandleAscensionBarbarianCast(spell);
+    if (!spell || spell->IsTriggered())
+        return;
+    Player* player = spell->GetCaster()->ToPlayer();
+    if (!player)
+        return;
+
+    SpellInfo const* info = spell->GetSpellInfo();
+    if (player->getClass() == CLASS_WARLOCK && info->Id == 217364 &&
+        !player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND))
+    {
+        if (Unit* target = spell->GetOriginalTarget())
+            player->CastSpell(target, 281295, true);
+    }
+    if (UsesAscensionClassMechanics(player, CLASS_GUARDIAN))
+        HandleGuardianSpellCast(player, info);
+
+    if (!UsesAscensionClassMechanics(player, CLASS_RANGER))
+        return;
+
+    HandleRangerAdvantageCast(spell, player);
+
+    if (info->CasterAuraSpell == SPELL_RANGER_ADVANTAGE)
+    {
+        if (!DidRangerAdvantageConsumerSucceed(spell, player))
+            return;
+
+        HandleAscensionRangerStonemason(spell, player);
+        HandleAscensionRangerPhoenixPlumes(spell, player);
+
+        uint8 spent = 0;
+        if (Aura const* advantage = player->GetAura(SPELL_RANGER_ADVANTAGE))
+            spent = advantage->GetStackAmount();
+        HandleRangerMaximumPower(player, spent);
+
+        float consumeChance = 100.0f;
+        player->ApplySpellMod(SPELL_RANGER_ADVANTAGE_DECREMENT_PASSIVE,
+            SPELLMOD_CHANCE_OF_SUCCESS, consumeChance, spell);
+        if (roll_chance_f(consumeChance))
+        {
+            player->CastSpell(player, SPELL_RANGER_ADVANTAGE_DECREMENT, true);
+            HandleRangerAdvantageSpent(player, spent);
+        }
+    }
+}
+
 void HandleAscensionClassMechanicsBlock(Player* player)
 {
-    if (!player || player->getClass() != CLASS_GUARDIAN)
+    if (!player || !UsesAscensionClassMechanics(player, CLASS_GUARDIAN))
         return;
 
     if (player->HasAura(SPELL_GUARDIAN_RAISE_SHIELD))
@@ -1543,12 +1590,12 @@ void HandleAscensionClassMechanicsAuraApply(Player* player, std::uint32_t spellI
     if (!player)
         return;
 
-    if (player->getClass() == CLASS_RANGER &&
+    if (UsesAscensionClassMechanics(player, CLASS_RANGER) &&
         (spellId == SPELL_RANGER_FOREST_DWELLER || spellId == SPELL_RANGER_ELUDE_SPEED_PENALTY))
         RefreshRangerEludePenalty(player);
 
     auto formation = std::find(GUARDIAN_FORMATIONS.begin(), GUARDIAN_FORMATIONS.end(), spellId);
-    if (player->getClass() == CLASS_GUARDIAN && formation != GUARDIAN_FORMATIONS.end())
+    if (UsesAscensionClassMechanics(player, CLASS_GUARDIAN) && formation != GUARDIAN_FORMATIONS.end())
     {
         ApplyGuardianFormation(player, spellId);
         if (spellId == SPELL_GUARDIAN_TOWER_FORMATION)
@@ -1556,7 +1603,7 @@ void HandleAscensionClassMechanicsAuraApply(Player* player, std::uint32_t spellI
         return;
     }
 
-    if (player->getClass() == CLASS_GUARDIAN &&
+    if (UsesAscensionClassMechanics(player, CLASS_GUARDIAN) &&
         spellId == SPELL_GUARDIAN_FOOTMANS_CALLING)
     {
         if (player->HasAura(SPELL_GUARDIAN_TOWER_FORMATION))
@@ -1566,7 +1613,7 @@ void HandleAscensionClassMechanicsAuraApply(Player* player, std::uint32_t spellI
         return;
     }
 
-    if (player->getClass() == CLASS_RANGER && spellId == SPELL_RANGER_ELUDE)
+    if (UsesAscensionClassMechanics(player, CLASS_RANGER) && spellId == SPELL_RANGER_ELUDE)
     {
         player->CastSpell(player, SPELL_RANGER_ELUDE_EFFECTS, true);
         player->CastSpell(player, SPELL_RANGER_ELUDE_SPEED_PENALTY, true);
@@ -1575,7 +1622,7 @@ void HandleAscensionClassMechanicsAuraApply(Player* player, std::uint32_t spellI
                 true);
     }
 
-    else if (player->getClass() == CLASS_RANGER &&
+    else if (UsesAscensionClassMechanics(player, CLASS_RANGER) &&
         std::find(RANGER_QUIVERS.begin(), RANGER_QUIVERS.end(), spellId) !=
             RANGER_QUIVERS.end())
     {
@@ -1591,13 +1638,13 @@ void HandleAscensionClassMechanicsAuraRemove(Player* player, std::uint32_t spell
         return;
 
     auto formation = std::find(GUARDIAN_FORMATIONS.begin(), GUARDIAN_FORMATIONS.end(), spellId);
-    if (player->getClass() == CLASS_GUARDIAN && formation != GUARDIAN_FORMATIONS.end())
+    if (UsesAscensionClassMechanics(player, CLASS_GUARDIAN) && formation != GUARDIAN_FORMATIONS.end())
     {
         RemoveGuardianFormationHelpers(player);
         return;
     }
 
-    if (player->getClass() == CLASS_GUARDIAN &&
+    if (UsesAscensionClassMechanics(player, CLASS_GUARDIAN) &&
         spellId == SPELL_GUARDIAN_FOOTMANS_CALLING)
     {
         player->RemoveAurasDueToSpell(
@@ -1605,16 +1652,27 @@ void HandleAscensionClassMechanicsAuraRemove(Player* player, std::uint32_t spell
         return;
     }
 
-    if (player->getClass() == CLASS_RANGER && spellId == SPELL_RANGER_ELUDE)
+    if (player->getClass() == CLASS_GUARDIAN && !removedByDeath && player->IsAlive() && !player->IsCharmed())
+        if (SpellInfo const* removed = sSpellMgr->GetSpellInfo(spellId))
+            if (removed->HasAura(SPELL_AURA_MOD_CHARM) || removed->HasAura(SPELL_AURA_MOD_POSSESS) ||
+                removed->HasAura(SPELL_AURA_AOE_CHARM))
+                for (uint32 formationId : GUARDIAN_FORMATIONS)
+                    if (player->HasAura(formationId))
+                    {
+                        ApplyGuardianFormation(player, formationId);
+                        return;
+                    }
+
+    if (UsesAscensionClassMechanics(player, CLASS_RANGER) && spellId == SPELL_RANGER_ELUDE)
     {
         player->RemoveAurasDueToSpell(SPELL_RANGER_ELUDE_EFFECTS);
         player->RemoveAurasDueToSpell(SPELL_RANGER_ELUDE_SPEED_PENALTY);
         ApplyRangerEludeExitEffects(player, removedByDeath);
     }
 
-    if (player->getClass() == CLASS_RANGER && spellId == SPELL_RANGER_ELUSIVE_CHARACTER)
+    if (UsesAscensionClassMechanics(player, CLASS_RANGER) && spellId == SPELL_RANGER_ELUSIVE_CHARACTER)
         player->RemoveAurasDueToSpell(SPELL_RANGER_ELUSIVE_CHARACTER_EFFECTS);
 
-    if (player->getClass() == CLASS_RANGER && spellId == SPELL_RANGER_FOREST_DWELLER)
+    if (UsesAscensionClassMechanics(player, CLASS_RANGER) && spellId == SPELL_RANGER_FOREST_DWELLER)
         RefreshRangerEludePenalty(player);
 }

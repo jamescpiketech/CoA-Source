@@ -14,12 +14,15 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 
 class Creature;
 class CreatureTemplate;
+class Map;
 class Item;
 class Player;
 class Quest;
+class SpellInfo;
 class Unit;
 struct ItemTemplate;
 
@@ -83,6 +86,24 @@ inline std::uint32_t RewardKeepPercent(std::uint32_t floorPercent, std::int32_t 
     std::uint32_t const sharePercent = std::uint32_t(questLevel) * 100 / effectiveLevel;
     return floorPercent + (100 - floorPercent) * sharePercent / 100;
 }
+using PersonalInstanceScalingResolver = bool (*)(Map const*, Player const*);
+inline std::atomic<PersonalInstanceScalingResolver> PersonalInstanceScalingOwner{nullptr};
+
+inline bool PersonalInstanceScalingFor(Map const* map, Player const* viewer = nullptr)
+{
+    PersonalInstanceScalingResolver const owner = PersonalInstanceScalingOwner.load(std::memory_order_relaxed);
+    return owner && map && owner(map, viewer);
+}
+
+using CreatureViewDamageResolver = double (*)(Player const*, Creature const*);
+inline std::atomic<CreatureViewDamageResolver> CreatureViewDamageOwner{nullptr};
+
+using PoolConversionObserver = void (*)(Unit const* attacker, Unit const* victim, std::uint32_t shown,
+    std::uint32_t pool);
+AC_GAME_API void SetPoolConversionObserver(PoolConversionObserver observer);
+AC_GAME_API void NotePoolConversion(Unit const* attacker, Unit const* victim, std::uint32_t shown,
+    std::uint32_t pool);
+AC_GAME_API uint32 PersonalDamageHealthFor(Unit const* source, Unit const* target);
 
 inline std::atomic<bool> QuestEnabled{false};
 inline std::atomic<bool> ContentScalingActive{false};
@@ -137,22 +158,55 @@ inline std::uint8_t ScalingBlocksFor(Player const* player)
     return ChallengeBlocksFor(player);
 }
 
-/// Whether the character stands in a dungeon that scales for everyone inside it, whatever their own or
-/// their leader's choice. The module that owns the dungeon list installs the resolver.
-using ScaledDungeonResolver = bool (*)(Player const*);
+/// Where the character stands for dungeon scaling: outside any scaled dungeon, in one they walked into,
+/// whose creatures and loot keep their authored levels whatever their own or their leader's choice, or in
+/// the one their Dungeon Finder group was assigned, which scales for them whatever that choice. The module
+/// that owns the dungeon list installs the resolver.
+enum class DungeonScaling : std::uint8_t
+{
+    None,
+    WalkedIn,
+    Finder,
+};
+using ScaledDungeonResolver = DungeonScaling (*)(Player const*);
 inline std::atomic<ScaledDungeonResolver> ScaledDungeonOwner{nullptr};
+
+inline DungeonScaling DungeonScalingFor(Player const* player)
+{
+    ScaledDungeonResolver const owner = ScaledDungeonOwner.load(std::memory_order_relaxed);
+    return owner && player ? owner(player) : DungeonScaling::None;
+}
 
 inline bool InScaledDungeon(Player const* player)
 {
-    ScaledDungeonResolver const owner = ScaledDungeonOwner.load(std::memory_order_relaxed);
-    return owner && player && owner(player);
+    return DungeonScalingFor(player) == DungeonScaling::Finder;
 }
 
-/// Whether the loot this character takes is scaled to them: only inside a scaled dungeon, and never
-/// while a challenge holds them to the authored world. Open-world loot keeps its authored stats.
+/// Whether the loot this character takes is scaled to them by the dungeon: only inside the scaled dungeon
+/// their Dungeon Finder group was assigned, and never while a challenge holds them to the authored world.
 inline bool DungeonLootScales(Player const* player)
 {
     return InScaledDungeon(player) && !(ScalingBlocksFor(player) & ChallengeBlocksCreatureScaling);
+}
+
+/// What one character's heal is worth to another inside a scaled dungeon, as a factor on the amount: each
+/// of them fights their own version of the creatures, so a heal sized for the blows of the healer's version
+/// is carried over to the blows of the receiver's. The module that owns the creature view installs the
+/// resolver; 1 means the heal lands as cast.
+using HealReceivedResolver = double (*)(Unit const* healer, Unit const* receiver, SpellInfo const* spell);
+inline std::atomic<HealReceivedResolver> HealReceivedOwner{nullptr};
+
+inline std::uint32_t HealReceivedFor(Unit const* healer, Unit const* receiver, SpellInfo const* spell,
+    std::uint32_t heal)
+{
+    HealReceivedResolver const owner = HealReceivedOwner.load(std::memory_order_relaxed);
+    if (!owner || !heal)
+        return heal;
+
+    double const factor = owner(healer, receiver, spell);
+    if (factor == 1.0)
+        return heal;
+    return std::max<std::uint32_t>(1, static_cast<std::uint32_t>(double(heal) * factor + 0.5));
 }
 
 /// Something other than the character's own choice changed whether they see scaled content: a
@@ -364,12 +418,33 @@ inline std::uint8_t ScaleDungeonCreatureLevelForViewer(std::uint8_t playerLevel,
     return std::clamp(playerLevel, band.Low, band.High);
 }
 
-inline std::uint8_t ScaleDungeonCreatureLevelForViewer(std::uint8_t creatureLevel, std::uint8_t playerLevel,
-    LevelBand band, std::uint8_t referenceLevel)
+/// The level of a dungeon's ordinary creatures: the median of the levels its spawns are authored at, or zero
+/// without any. Read from the spawns, not from the dungeon finder entry, whose target level is a placeholder
+/// for Wailing Caverns, Gnomeregan and Uldaman.
+inline std::uint8_t TypicalDungeonLevel(std::vector<std::uint8_t> spawnLevels)
 {
-    int const viewerLevel = std::clamp(playerLevel, band.Low, std::max(band.High, referenceLevel));
-    int const shift = std::min(0, viewerLevel - int(referenceLevel));
-    return static_cast<std::uint8_t>(std::clamp(int(creatureLevel) + shift, 1, 255));
+    if (spawnLevels.empty())
+        return 0;
+
+    auto const middle = spawnLevels.begin() + spawnLevels.size() / 2;
+    std::nth_element(spawnLevels.begin(), middle, spawnLevels.end());
+    return *middle;
+}
+
+/// How far from the viewer a creature may stand for the difference it was authored with.
+inline constexpr int DungeonLevelsBelowViewer = 2;
+inline constexpr int DungeonLevelsAboveViewer = 3;
+
+/// The viewer's rule when creature levels are compressed by content scaling: a creature stands at the viewer's
+/// level, held inside the dungeon's band, keeping its difference from the dungeon's typical level within the
+/// bounds above. A dungeon whose creatures are authored past its band keeps that level for a viewer who has it.
+inline std::uint8_t ScaleDungeonCreatureLevelForViewer(std::uint8_t creatureLevel, std::uint8_t playerLevel,
+    LevelBand band, std::uint8_t typicalLevel)
+{
+    int const viewerLevel = std::clamp(playerLevel, band.Low, std::max(band.High, typicalLevel));
+    int const difference = std::clamp(int(creatureLevel) - int(typicalLevel),
+        -DungeonLevelsBelowViewer, DungeonLevelsAboveViewer);
+    return static_cast<std::uint8_t>(std::clamp(viewerLevel + difference, 1, 255));
 }
 
 /// Item templates that are not in the world database: lifted copies of authored items, made when

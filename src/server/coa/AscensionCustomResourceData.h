@@ -109,12 +109,10 @@ struct ResourceGainRule
     std::uint8_t ChancePercent = 100;
 };
 
-inline constexpr std::array<ResourceGainRule, 191> ResourceGainRules =
+inline constexpr std::array<ResourceGainRule, 190> ResourceGainRules =
 {{
     {14, 524706, 524706, 800058, 1, ResourceMutation::AuraStacks,
         ResourceGainEvent::FirstSuccessfulHostileTarget},
-    {14, 805240, 805240, 800058, 1, ResourceMutation::AuraStacks,
-        ResourceGainEvent::EachSuccessfulDamagingHit},
     {14, 704368, 704368, 800058, 1, ResourceMutation::AuraStacks,
         ResourceGainEvent::FirstSuccessfulHostileTarget},
     {14, 706415, 706420, 800058, 1, ResourceMutation::AuraStacks,
@@ -378,8 +376,8 @@ inline constexpr std::array<ResourceGainRule, 191> ResourceGainRules =
         ResourceGainEvent::FirstSuccessfulDamagingHit},
     {30, 500523, 500523, 805077, 1, ResourceMutation::AuraStacks,
         ResourceGainEvent::FirstSuccessfulDamagingHit},
-    {30, 500523, 500523, 355461, 1, ResourceMutation::TriggerSpell,
-        ResourceGainEvent::FirstSuccessfulDamagingHit},
+    {30, 500523, 500523, 359019, 1, ResourceMutation::TriggerSpell,
+        ResourceGainEvent::EachSuccessfulDamagingHit},
     {30, 801328, 801328, 355461, 1, ResourceMutation::TriggerSpell,
         ResourceGainEvent::FirstSuccessfulHostileTarget},
     {30, 803834, 803839, 355461, 1, ResourceMutation::TriggerSpell,
@@ -470,7 +468,7 @@ struct NativePowerGainRule
     std::uint32_t AmountSpellId = 0;
 };
 
-inline constexpr std::array<NativePowerGainRule, 16> NativePowerGainRules =
+inline constexpr std::array<NativePowerGainRule, 14> NativePowerGainRules =
 {{
     {19, 0, 0, 3, 10, ResourceGainEvent::PeriodicDamageTick, 301253},
     {23, 704355, 704355, 6, 200,
@@ -491,14 +489,14 @@ inline constexpr std::array<NativePowerGainRule, 16> NativePowerGainRules =
         ResourceGainEvent::FirstSuccessfulHostileTarget},
     {30, 567531, 567532, 6, 150,
         ResourceGainEvent::FirstSuccessfulHostileTarget},
+    {30, 805717, 805717, 6, 150,
+        ResourceGainEvent::FirstSuccessfulHostileTarget},
+    {30, 806840, 806845, 6, 150,
+        ResourceGainEvent::FirstSuccessfulHostileTarget},
     {30, 801624, 801624, 6, 200,
         ResourceGainEvent::FirstSuccessfulHostileTarget, 0, 0, 359504},
     {30, 802422, 802428, 6, 200,
-        ResourceGainEvent::FirstSuccessfulHostileTarget, 0, 0, 359504},
-    {31, 680442, 680442, 1, 10, ResourceGainEvent::EachSuccessfulDamagingHit},
-    {31, 681114, 681117, 1, 10, ResourceGainEvent::EachSuccessfulDamagingHit},
-    {31, 680442, 680442, 1, 10, ResourceGainEvent::PeriodicDamageTick},
-    {31, 681114, 681117, 1, 10, ResourceGainEvent::PeriodicDamageTick}
+        ResourceGainEvent::FirstSuccessfulHostileTarget, 0, 0, 359504}
 }};
 
 struct ResourceCostRule

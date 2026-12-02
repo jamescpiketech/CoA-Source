@@ -25,6 +25,8 @@
 #include "AccountMgr.h"
 #include "AddonMgr.h"
 #include "AuthDefines.h"
+#include "BodyShapeWire.h"
+#include "RetailLookWire.h"
 #include "CircularBuffer.h"
 #include "Common.h"
 #include "DatabaseEnv.h"
@@ -384,6 +386,10 @@ protected:
     uint8 FacialHair = 0;
     uint8 OutfitId = 0;
     uint64 HaranirExtra = 0;                            // CoA: Esteria Haranir appearance extension
+    bool HasBodyShape = false;
+    CharacterBodyShape::Values BodyShape{};
+    bool HasRetailLook = false;
+    CharacterRetailLook::Look RetailLook;
 
     /// Server side data
     uint8 CharCount = 0;
@@ -522,6 +528,13 @@ public:
     // (loopback or CoA.AllowRemoteClients, and CoA.Enable).
     bool IsAscensionCompatEnabled() const { return _ascensionCompatEnabled; }
     void SetAscensionCompatEnabled(bool enabled) { _ascensionCompatEnabled = enabled; }
+    // The client behind this connection holds the streamed spell visual and sound rows.
+    bool HasAscensionSpellVisualRows() const { return _ascensionSpellVisualRows; }
+    void SetAscensionSpellVisualRows() { _ascensionSpellVisualRows = true; }
+    // The character whose display patch rows this connection's client received (0: none). A reconnect to a
+    // character still in the world gets a new session, so its client is streamed again.
+    uint32 GetAscensionPatchStreamGuid() const { return _ascensionPatchStreamGuid; }
+    void SetAscensionPatchStreamGuid(uint32 guid) { _ascensionPatchStreamGuid = guid; }
     void SetPlayer(Player* player);
     uint8 Expansion() const { return m_expansion; }
 
@@ -727,7 +740,8 @@ public:                                                 // opcodes handlers
     void HandleCharDeleteOpcode(WorldPacket& recvPacket);
     void HandleCharCreateOpcode(WorldPacket& recvPacket);
     void HandlePlayerLoginOpcode(WorldPacket& recvPacket);
-    void HandleCharEnum(PreparedQueryResult result);
+    void HandleCharEnum(PreparedQueryResult result, PreparedQueryResult bodyShape, PreparedQueryResult retailLook);
+    void HandleEsteriaFormLookOpcode(WorldPacket& recvPacket);
     void HandlePlayerLoginFromDB(LoginQueryHolder const& holder);
     void HandlePlayerLoginToCharInWorld(Player* pCurrChar);
     void HandlePlayerLoginToCharOutOfWorld(Player* pCurrChar);
@@ -1013,6 +1027,7 @@ public:                                                 // opcodes handlers
     void HandleQuestgiverCancel(WorldPacket& recvData);
     void HandleQuestLogSwapQuest(WorldPackets::Quest::QuestLogSwapQuest& packet);
     void HandleQuestLogRemoveQuest(WorldPackets::Quest::QuestLogRemoveQuest& packet);
+    void AbandonQuestLogSlot(uint16 slot);
     void HandleQuestConfirmAccept(WorldPackets::Quest::QuestConfirmAcceptClient& packet);
     void HandleQuestgiverCompleteQuest(WorldPacket& recvData);
     void HandleQuestgiverQuestAutoLaunch(WorldPackets::Quest::QuestGiverQuestAutoLaunch& packet);
@@ -1357,6 +1372,8 @@ private:
     std::function<void(WorldPacket const&)> _socketlessPacketObserver;
     std::string m_Address;
     bool _ascensionCompatEnabled = false;
+    bool _ascensionSpellVisualRows = false;
+    uint32 _ascensionPatchStreamGuid = 0;
 
     AccountTypes _security;
     bool _skipQueue;

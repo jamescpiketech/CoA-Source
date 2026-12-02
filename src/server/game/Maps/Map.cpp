@@ -25,6 +25,7 @@
 #include "Geometry.h"
 #include "GridNotifiers.h"
 #include "Group.h"
+#include "GroupSharedSlots.h"
 #include "InstanceScript.h"
 #include "IVMapMgr.h"
 #include "LFGMgr.h"
@@ -264,7 +265,7 @@ void Map::LoadGridsInRange(Position const& center, float radius)
 bool Map::AddPlayerToMap(Player* player)
 {
     if (IsScriptedPrivateInstance() &&
-        !IsScriptedPrivateMember(player->GetGUID()))
+        !CanEnterScriptedPrivate(player))
     {
         return false;
     }
@@ -740,6 +741,11 @@ struct ResetNotifier
 
 void Map::RemovePlayerFromMap(Player* player, bool remove)
 {
+    // An observer's private state only admits it to this copy. Leaving ends it, so a later
+    // teleport to the same map id takes the ordinary route again.
+    if (player->IsScriptedPrivateObserverOf(GetId(), GetInstanceId()))
+        player->ClearScriptedPrivateInstance();
+
     UpdatePlayerZoneStats(player->GetZoneId(), MAP_INVALID_ZONE);
 
     player->GetThreatMgr().RemoveMeFromThreatLists(); // pussywizard: multithreading crashfix
@@ -2018,14 +2024,24 @@ bool Map::IsScriptedPrivateInstance() const
         !_scriptedPrivateOwner.IsEmpty();
 }
 
+bool Map::CanEnterScriptedPrivate(Player const* player) const
+{
+    if (!player)
+        return false;
+
+    if (IsScriptedPrivateMember(player->GetGUID()))
+        return true;
+
+    return player->IsGameMaster() &&
+        player->IsScriptedPrivateObserverOf(GetId(), GetInstanceId());
+}
+
 Map::EnterState Map::CannotEnter(
     Player* player,
     bool /*loginCheck*/)
 {
     if (IsScriptedPrivateInstance() &&
-        (!player ||
-         !IsScriptedPrivateMember(
-             player->GetGUID())))
+        !CanEnterScriptedPrivate(player))
     {
         return CANNOT_ENTER_INSTANCE_BIND_MISMATCH;
     }
@@ -2050,9 +2066,20 @@ Map::EnterState InstanceMap::CannotEnter(Player* player, bool loginCheck)
     if (player->IsGameMaster())
         return Map::CannotEnter(player, loginCheck);
 
-    // cannot enter if the instance is full (player cap), GMs don't count
+    // cannot enter if the instance is full (player cap), GMs don't count; a rider sharing a body inside counts as one
     uint32 maxPlayers = GetMaxPlayers();
-    if (GetPlayersCountExceptGMs() >= (loginCheck ? maxPlayers + 1 : maxPlayers))
+    uint32 riders = 0;
+    for (MapReference const& ref : GetPlayers())
+        if (Player const* inside = ref.GetSource())
+        {
+            ObjectGuid const body = BodyOfRider(inside->GetGUID());
+            if (body && ObjectAccessor::GetPlayer(this, body))
+                ++riders;
+        }
+    ObjectGuid const ownBody = BodyOfRider(player->GetGUID());
+    bool const ridesIn = ownBody && ObjectAccessor::GetPlayer(this, ownBody);
+    if (!ridesIn && GetPlayersCountExceptGMs() - std::min(riders, GetPlayersCountExceptGMs()) >=
+        (loginCheck ? maxPlayers + 1 : maxPlayers))
     {
         LOG_DEBUG("maps", "MAP: Instance '{}' of map '{}' cannot have more than '{}' players. Player '{}' rejected", GetInstanceId(), GetMapName(), maxPlayers, player->GetName());
         player->SendTransferAborted(GetId(), TRANSFER_ABORT_MAX_PLAYERS);
@@ -2111,7 +2138,7 @@ bool InstanceMap::AddPlayerToMap(Player* player)
     if (m_resetAfterUnload) // this instance has been reset, it's not meant to be used anymore
         return false;
 
-    if (IsScriptedPrivateInstance() && !IsScriptedPrivateMember(player->GetGUID()))
+    if (IsScriptedPrivateInstance() && !CanEnterScriptedPrivate(player))
         return false;
 
     if (IsDungeon() && !IsScriptedPrivateInstance())
@@ -2890,7 +2917,9 @@ void Map::ProcessCreatureRespawn(ObjectGuid::LowType spawnId)
     // Pool members are handled entirely by the pool system on this map's pool data
     if (uint32 poolId = sPoolMgr->IsPartOfAPool<Creature>(spawnId))
     {
-        sPoolMgr->UpdatePool<Creature>(GetPoolData(), poolId, spawnId);
+        // A member the pool no longer counts as spawned left a stale timer: re-rolling would spawn a second member
+        if (GetPoolData().IsSpawnedObject<Creature>(spawnId))
+            sPoolMgr->UpdatePool<Creature>(GetPoolData(), poolId, spawnId);
         RemoveCreatureRespawnTime(spawnId);
         return;
     }
@@ -2970,7 +2999,8 @@ void Map::ProcessGameObjectRespawn(ObjectGuid::LowType spawnId)
     // Pool members are handled entirely by the pool system on this map's pool data
     if (uint32 poolId = sPoolMgr->IsPartOfAPool<GameObject>(spawnId))
     {
-        sPoolMgr->UpdatePool<GameObject>(GetPoolData(), poolId, spawnId);
+        if (GetPoolData().IsSpawnedObject<GameObject>(spawnId))
+            sPoolMgr->UpdatePool<GameObject>(GetPoolData(), poolId, spawnId);
         RemoveGORespawnTime(spawnId);
         return;
     }

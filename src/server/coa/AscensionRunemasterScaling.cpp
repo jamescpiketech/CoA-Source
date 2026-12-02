@@ -1,6 +1,7 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 
 #include "AscensionRunemasterScaling.h"
+#include "AscensionSpecialization.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -23,6 +24,12 @@ constexpr RunebladeLevelContract RunebladeLevels[] =
     {707141, 1, 4}, {707143, 6, 10}, {707144, 12, 16}, {707145, 18, 22},
     {707146, 24, 28}, {707147, 30, 34}, {707148, 36, 40}, {573444, 42, 46},
     {573445, 48, 52}, {573446, 54, 58}, {573447, 60, 66}
+};
+
+constexpr RunebladeLevelContract FistOfTheAncientsLevels[] =
+{
+    {712326, 15, 22}, {712330, 24, 30}, {712331, 32, 38}, {712332, 40, 46},
+    {712333, 48, 54}, {712334, 56, 62}, {712335, 64, 72}
 };
 
 bool IsScalingBrand(uint32 id)
@@ -48,7 +55,7 @@ class spell_ascension_runemaster_brand_weapons : public SpellScript
 
     bool Load() override
     {
-        return GetCaster()->IsPlayer() && GetCaster()->getClass() == CLASS_SPIRIT_MAGE;
+        return GetCaster()->IsPlayer() && UsesAscensionClassMechanics(GetCaster()->ToPlayer(), CLASS_SPIRIT_MAGE);
     }
 
     void SuppressDefault(SpellEffIndex effIndex)
@@ -121,6 +128,16 @@ void ApplyAscensionRunemasterScalingContracts(SpellInfo* info)
             info->Effects[EFFECT_0].Effect == SPELL_EFFECT_SCHOOL_DAMAGE && !info->Effects[EFFECT_0].BonusMultiplier &&
             info->Effects[EFFECT_1].Effect == SPELL_EFFECT_TRIGGER_SPELL && info->Effects[EFFECT_1].TriggerSpell == 712324 &&
             !info->Effects[EFFECT_2].Effect)
+            info->IgnoreSpellLevelPenalty = true;
+
+    for (RunebladeLevelContract const& contract : FistOfTheAncientsLevels)
+        if (info->Id == contract.SpellId && info->SpellLevel == contract.SpellLevel &&
+            info->BaseLevel == contract.SpellLevel && info->MaxLevel == contract.MaxLevel &&
+            info->SpellFamilyFlags == flag96(0, 0, 32768) && info->DmgClass == SPELL_DAMAGE_CLASS_MELEE &&
+            info->SchoolMask == (SPELL_SCHOOL_MASK_FIRE | SPELL_SCHOOL_MASK_NATURE | SPELL_SCHOOL_MASK_FROST) &&
+            info->Effects[EFFECT_0].Effect == SPELL_EFFECT_SCHOOL_DAMAGE && !info->Effects[EFFECT_0].BonusMultiplier &&
+            info->Effects[EFFECT_1].Effect == SPELL_EFFECT_TRIGGER_SPELL &&
+            info->Effects[EFFECT_1].TriggerSpell == 712403 && !info->Effects[EFFECT_2].Effect)
             info->IgnoreSpellLevelPenalty = true;
 
     if (info->Id < 712301 || info->Id > 712307 || info->SpellFamilyFlags != flag96(0, 4096, 0))
